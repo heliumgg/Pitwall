@@ -7,8 +7,10 @@ export interface CompoundConfig {
   /** CSS color for the sidewall and the timing tower. */
   color: string;
   ink: string;
-  /** Multiplier on the class tyre mu. Soft sits a little above 1. */
+  /** Multiplier on the class tyre mu on a dry track. Soft sits a little above 1. */
   grip: number;
+  /** Same multiplier in standing water. Slicks fall off. Wets come up. */
+  wetGrip: number;
   /** Wear added per metre at stress = 1. Cliff begins near 0.62. */
   wearPerMeter: number;
 }
@@ -93,7 +95,8 @@ const slick = (
   ink: string,
   grip: number,
   wearPerMeter: number,
-): CompoundConfig => ({ id, label, letter, color, ink, grip, wearPerMeter });
+  wetGrip: number,
+): CompoundConfig => ({ id, label, letter, color, ink, grip, wetGrip, wearPerMeter });
 
 const openWheelClass: CarClassConfig = {
   id: "ow-01",
@@ -247,19 +250,21 @@ const openWheelTeams: TeamConfig[] = [
 
 const dryCompounds = {
   openWheel: [
-    slick("soft", "Soft", "S", "#ff3b30", "#fff8f6", 1.035, 0.000052),
-    slick("medium", "Medium", "M", "#ffd23a", "#1a1404", 0.988, 0.000027),
-    slick("hard", "Hard", "H", "#f3f4f6", "#16181d", 0.948, 0.000016),
+    slick("soft", "Soft", "S", "#ff3b30", "#fff8f6", 1.035, 0.000052, 0.62),
+    slick("medium", "Medium", "M", "#ffd23a", "#1a1404", 0.988, 0.000027, 0.66),
+    slick("hard", "Hard", "H", "#f3f4f6", "#16181d", 0.948, 0.000016, 0.7),
+    slick("intermediate", "Inter", "I", "#3dbe5a", "#06210f", 0.9, 0.000022, 0.98),
+    slick("wet", "Wet", "W", "#3aa0ff", "#041018", 0.74, 0.000034, 1.05),
   ],
   endurance: [
-    slick("soft", "Soft", "S", "#ff3b30", "#fff8f6", 1.02, 0.00004),
-    slick("medium", "Medium", "M", "#ffd23a", "#1a1404", 0.99, 0.00002),
-    slick("hard", "Hard", "H", "#f3f4f6", "#16181d", 0.96, 0.000012),
+    slick("soft", "Soft", "S", "#ff3b30", "#fff8f6", 1.02, 0.00004, 0.64),
+    slick("medium", "Medium", "M", "#ffd23a", "#1a1404", 0.99, 0.00002, 0.68),
+    slick("hard", "Hard", "H", "#f3f4f6", "#16181d", 0.96, 0.000012, 0.72),
   ],
   gt: [
-    slick("soft", "Soft", "S", "#ff3b30", "#fff8f6", 1.02, 0.000048),
-    slick("medium", "Medium", "M", "#ffd23a", "#1a1404", 0.985, 0.000026),
-    slick("hard", "Hard", "H", "#f3f4f6", "#16181d", 0.95, 0.000015),
+    slick("soft", "Soft", "S", "#ff3b30", "#fff8f6", 1.02, 0.000048, 0.64),
+    slick("medium", "Medium", "M", "#ffd23a", "#1a1404", 0.985, 0.000026, 0.68),
+    slick("hard", "Hard", "H", "#f3f4f6", "#16181d", 0.95, 0.000015, 0.72),
   ],
 };
 
@@ -269,7 +274,7 @@ export const SERIES: SeriesConfig[] = [
     name: "Open Wheel",
     shortName: "OW",
     available: true,
-    blurb: "Sprint race, no refuelling. The car lightens as the tank empties, and soft tyres fall off if you leave them out.",
+    blurb: "Sprint race, no refuelling. Softs fall off if you leave them out. Rain brings the green and blue tyres in.",
     classes: [openWheelClass],
     compounds: dryCompounds.openWheel,
     teams: openWheelTeams,
@@ -280,7 +285,7 @@ export const SERIES: SeriesConfig[] = [
     driverStints: false,
     multiClass: false,
     nightRacing: false,
-    weather: false,
+    weather: true,
   },
   {
     id: "endurance",

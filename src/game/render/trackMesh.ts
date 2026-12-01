@@ -8,6 +8,7 @@ export interface TrackVisual {
   group: THREE.Group;
   startLights: THREE.Mesh[];
   setDetail(quality: GraphicsQuality): void;
+  setWet(wetness: number, lineDry: number): void;
 }
 
 const UP = new THREE.Vector3(0, 1, 0);
@@ -44,11 +45,9 @@ export function buildTrackVisual(track: Track, quality: GraphicsQuality = "mediu
   roadMesh.name = "asphalt";
   group.add(roadMesh);
 
+  const grooveMat = new THREE.MeshStandardMaterial({ color: 0x2a2e34, roughness: 1, side: THREE.DoubleSide });
   const groove = offsetRibbon(track.samples, track.length, (s) => s.lineLat, 0.55, 0.04);
-  const grooveMesh = new THREE.Mesh(
-    groove,
-    new THREE.MeshStandardMaterial({ color: 0x2a2e34, roughness: 1, side: THREE.DoubleSide }),
-  );
+  const grooveMesh = new THREE.Mesh(groove, grooveMat);
   grooveMesh.receiveShadow = true;
   group.add(grooveMesh);
 
@@ -82,7 +81,20 @@ export function buildTrackVisual(track: Track, quality: GraphicsQuality = "mediu
   scenery(track, group);
   const detail = dressCircuit(track, group);
   detail.setDetail(quality);
-  return { group, startLights: lights, setDetail: (next) => detail.setDetail(next) };
+  return {
+    group,
+    startLights: lights,
+    setDetail: (next) => detail.setDetail(next),
+    setWet(wetness: number, lineDry: number) {
+      const wet = Math.max(0, Math.min(1, wetness));
+      const line = Math.max(0, Math.min(1, lineDry));
+      asphalt.color.setScalar(1 - wet * 0.45);
+      asphalt.roughness = 1 - wet * 0.78;
+      asphalt.envMapIntensity = 0.35 + wet * 1.05;
+      grooveMat.color.setScalar(0.16 + line * 0.22);
+      grooveMat.roughness = 1 - wet * line * 0.55;
+    },
+  };
 }
 
 function ribbonGeometry(samples: TrackSample[], length: number, half: number, y: number): THREE.BufferGeometry {

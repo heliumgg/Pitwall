@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test": "tsx src/dev/damage.ts && tsx src/dev/pitstop.ts && tsx src/dev/smoke.ts"
+    "test": "tsx src/dev/damage.ts && tsx src/dev/pitstop.ts && tsx src/dev/weather.ts && tsx src/dev/smoke.ts"
   },
   "devDependencies": {
     "@types/three": "^0.187.0",

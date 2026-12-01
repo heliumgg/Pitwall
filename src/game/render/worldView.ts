@@ -114,6 +114,18 @@ export class WorldView {
   private composer: EffectComposer | null = null;
   private quality: GraphicsQuality;
   private pixelCap = 1.25;
+  private readonly skyZenith = new THREE.Color(0x6d93c4);
+  private readonly skyHorizon = new THREE.Color(0xe4c7a4);
+  private readonly clearZenith = new THREE.Color(0x6d93c4);
+  private readonly clearHorizon = new THREE.Color(0xe4c7a4);
+  private readonly rainZenith = new THREE.Color(0x46515e);
+  private readonly rainHorizon = new THREE.Color(0x8b9098);
+  private rainAmount = 0;
+  private wetAmount = 0;
+  private readonly rainPoints: THREE.Points;
+  private readonly rainPos: Float32Array;
+  private readonly sprayPoints: THREE.Points;
+  private readonly sprayPos: Float32Array;
   label = "CHASE";
 
   constructor(container: HTMLElement, track: Track, quality: GraphicsQuality = "medium") {
@@ -139,8 +151,8 @@ export class WorldView {
       depthWrite: false,
       uniforms: {
         sunDirection: { value: this.sun },
-        zenithColor: { value: new THREE.Color(0x6d93c4) },
-        horizonColor: { value: new THREE.Color(0xe4c7a4) },
+        zenithColor: { value: this.skyZenith },
+        horizonColor: { value: this.skyHorizon },
       },
       vertexShader: SKY_VERT,
       fragmentShader: SKY_FRAG,
@@ -186,6 +198,33 @@ export class WorldView {
       this.scene.add(spark);
     }
 
+    this.rainPos = new Float32Array(400 * 3);
+    const rainGeo = new THREE.BufferGeometry();
+    rainGeo.setAttribute("position", new THREE.BufferAttribute(this.rainPos, 3));
+    this.rainPoints = new THREE.Points(
+      rainGeo,
+      new THREE.PointsMaterial({
+        color: 0xe7f1fb,
+        size: 0.55,
+        map: rainStreak(),
+        transparent: true,
+        opacity: 0.75,
+        depthWrite: false,
+        sizeAttenuation: true,
+      }),
+    );
+    this.rainPoints.frustumCulled = false;
+    this.rainPoints.visible = false;
+    this.sprayPos = new Float32Array(120 * 3);
+    const sprayGeo = new THREE.BufferGeometry();
+    sprayGeo.setAttribute("position", new THREE.BufferAttribute(this.sprayPos, 3));
+    this.sprayPoints = new THREE.Points(
+      sprayGeo,
+      new THREE.PointsMaterial({ color: 0xf2f6fb, size: 0.16, transparent: true, opacity: 0.4, depthWrite: false }),
+    );
+    this.sprayPoints.frustumCulled = false;
+    this.sprayPoints.visible = false;
+    this.scene.add(this.rainPoints, this.sprayPoints);
     this.buildComposer();
     this.bindPointer(this.renderer.domElement);
     this.resize(container.clientWidth, container.clientHeight);
@@ -206,6 +245,21 @@ export class WorldView {
     this.buildComposer();
     const canvas = this.renderer.domElement;
     this.resize(canvas.clientWidth, canvas.clientHeight);
+  }
+
+  setWeather(rain: number, wetness: number, lineDry: number): void {
+    this.rainAmount = rain;
+    this.wetAmount = wetness;
+    this.skyZenith.copy(this.clearZenith).lerp(this.rainZenith, rain);
+    this.skyHorizon.copy(this.clearHorizon).lerp(this.rainHorizon, rain);
+    this.sunLight.intensity = 3.1 * (1 - rain * 0.62);
+    if (this.scene.fog instanceof THREE.Fog) {
+      this.scene.fog.color.set(0xc5d0d8).lerp(new THREE.Color(0x6e7680), rain);
+      this.scene.fog.near = 240 - rain * 80;
+    }
+    this.scene.background = this.skyHorizon;
+    this.scene.environmentIntensity = 0.85 + wetness * 0.4;
+    this.trackVisual.setWet(wetness, lineDry);
   }
 
   /** Tighter chase framing for a car close-up. */
@@ -299,6 +353,7 @@ export class WorldView {
     if (fx) this.syncFx(fx);
     this.crews.update(cars);
     this.updateCamera(cars, focusId, realDt, fx ?? null);
+    this.updateRain(cars);
     this.followShadow();
     if (this.composer) this.composer.render();
     else this.renderer.render(this.scene, this.camera);
@@ -444,6 +499,47 @@ export class WorldView {
     this.snap = false;
   }
 
+  private updateRain(cars: CarPublic[]): void {
+    const drops = this.quality === "low" ? 80 : this.quality === "high" ? 380 : 240;
+    const falling = this.rainAmount > 0.08;
+    this.rainPoints.visible = falling;
+    if (falling) {
+      const origin = this.camera.position;
+      for (let i = 0; i < drops; i++) {
+        const base = i * 3;
+        const y = this.rainPos[base + 1];
+        this.rainPos[base] = origin.x + (rainHash(i) - 0.5) * 40;
+        this.rainPos[base + 1] = y === 0 || y < origin.y - 4 ? origin.y + rainHash(i + 1) * 16 : y - 1.7;
+        this.rainPos[base + 2] = origin.z + (rainHash(i + 2) - 0.5) * 40;
+      }
+      const attr = this.rainPoints.geometry.getAttribute("position") as THREE.BufferAttribute;
+      attr.needsUpdate = true;
+      this.rainPoints.geometry.setDrawRange(0, drops);
+    }
+    const perCar = this.quality === "low" ? 0 : this.quality === "high" ? 8 : 4;
+    let count = 0;
+    if (perCar > 0 && this.wetAmount > 0.18) {
+      for (const car of cars) {
+        if (car.speedKph < 80 || car.phase === "pit-stop" || car.phase === "grid") continue;
+        const q = car.pose;
+        const yaw = Math.atan2(2 * (q.qx * q.qz + q.qw * q.qy), 1 - 2 * (q.qx * q.qx + q.qy * q.qy));
+        for (let k = 0; k < perCar && count < 100; k++) {
+          const back = 2.4 + k * 0.4;
+          this.sprayPos[count * 3] = q.x - Math.sin(yaw) * back + (k - 2) * 0.18;
+          this.sprayPos[count * 3 + 1] = q.y + 0.35 + (k % 3) * 0.12;
+          this.sprayPos[count * 3 + 2] = q.z - Math.cos(yaw) * back;
+          count += 1;
+        }
+      }
+    }
+    this.sprayPoints.visible = count > 0;
+    if (count > 0) {
+      const attr = this.sprayPoints.geometry.getAttribute("position") as THREE.BufferAttribute;
+      attr.needsUpdate = true;
+      this.sprayPoints.geometry.setDrawRange(0, count);
+    }
+  }
+
   private applyShadowExtent(extent: number): void {
     const cam = this.sunLight.shadow.camera;
     cam.left = -extent;
@@ -505,6 +601,29 @@ export class WorldView {
       { passive: false },
     );
   }
+}
+
+function rainStreak(): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = 8;
+  c.height = 32;
+  const g = c.getContext("2d");
+  if (g) {
+    const fade = g.createLinearGradient(0, 0, 0, 32);
+    fade.addColorStop(0, "rgba(255,255,255,0)");
+    fade.addColorStop(0.35, "rgba(255,255,255,0.9)");
+    fade.addColorStop(1, "rgba(255,255,255,0)");
+    g.fillStyle = fade;
+    g.fillRect(3, 0, 2, 32);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function rainHash(n: number): number {
+  const x = Math.sin(n * 127.1) * 43758.5453;
+  return x - Math.floor(x);
 }
 
 function safetyCarMesh(): THREE.Group {

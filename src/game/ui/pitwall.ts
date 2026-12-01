@@ -41,6 +41,7 @@ export class PitwallUI {
   private readonly lightRow: HTMLElement;
   private readonly banner: HTMLElement;
   private readonly pitGraphic: HTMLElement;
+  private readonly radar: HTMLElement;
   private readonly towerBody: HTMLElement;
   private readonly carStack: HTMLElement;
   private readonly startButton: HTMLButtonElement;
@@ -117,7 +118,8 @@ export class PitwallUI {
 
     const tower = el("section", "monitor tower");
     const towerHead = el("div", "bezel");
-    towerHead.append(el("span", undefined, "Timing"), el("span", undefined, "Live"));
+    this.radar = el("div", "radar");
+    towerHead.append(el("span", undefined, "Timing"), this.radar);
     const scroll = el("div", "tower-scroll");
     const table = document.createElement("table");
     table.innerHTML = `<thead><tr><th>P</th><th>#</th><th>Driver</th><th>Gap</th><th>Int</th><th>Last</th><th>Tyre</th></tr></thead>`;
@@ -272,6 +274,7 @@ export class PitwallUI {
     }
     this.paintCars(session);
     this.paintPitGraphic(session);
+    this.paintRadar(session);
   }
 
   setCameraLabel(label: string, mode: CameraMode): void {
@@ -403,7 +406,8 @@ export class PitwallUI {
 
   private fillCompounds(row: HTMLElement, team: TeamConfig, index: 0 | 1): void {
     row.replaceChildren(el("span", "driver-name", team.drivers[index].name));
-    for (const compound of getSeries(this.seriesId).compounds) {
+    const slicks = getSeries(this.seriesId).compounds.filter((compound) => compound.id === "soft" || compound.id === "medium" || compound.id === "hard");
+    for (const compound of slicks) {
       const button = el("button", "compound", compound.letter) as HTMLButtonElement;
       button.type = "button";
       button.style.background = compound.color;
@@ -439,11 +443,13 @@ export class PitwallUI {
       row.append(el("span", undefined, label), el("i"));
       damage.appendChild(row);
     }
-    const boxRow = el("div", "box-row");
+    const strategy = el("div", "strategy");
+    const compounds = el("div", "compounds");
     for (const compound of session.series.compounds) {
-      const button = el("button", "box", `Box ${compound.label}`) as HTMLButtonElement;
+      const button = el("button", "box", compound.letter) as HTMLButtonElement;
       button.type = "button";
       button.dataset.compound = compound.id;
+      button.title = `Box ${compound.label}`;
       button.style.borderColor = compound.color;
       button.addEventListener("click", (event) => {
         event.stopPropagation();
@@ -451,25 +457,26 @@ export class PitwallUI {
         this.focusId = id;
         this.handlers.onBox(id, compound.id);
       });
-        boxRow.appendChild(button);
-      }
-      const wing = el("button", "box wing", "New front wing") as HTMLButtonElement;
-      wing.type = "button";
-      wing.addEventListener("click", (event) => {
-        event.stopPropagation();
-        this.handlers.onRepairWing(id);
-      });
-      boxRow.appendChild(wing);
-      const stack = el("button", "box stack", "Stack both") as HTMLButtonElement;
-      stack.type = "button";
-      stack.addEventListener("click", (event) => {
-        event.stopPropagation();
-        this.strategyId = id;
-        this.focusId = id;
-        this.handlers.onStack(id);
-      });
-      boxRow.appendChild(stack);
-      body.append(tyreHead, wear, fuel, damage, el("p", "damage-note"), el("p", "pit-hint"), el("div", "pit-readout"), boxRow);
+      compounds.appendChild(button);
+    }
+    const toggles = el("div", "toggles");
+    const wing = el("button", "box wing", "Wing") as HTMLButtonElement;
+    wing.type = "button";
+    wing.addEventListener("click", (event) => {
+      event.stopPropagation();
+      this.handlers.onRepairWing(id);
+    });
+    const stack = el("button", "box stack", "Stack") as HTMLButtonElement;
+    stack.type = "button";
+    stack.addEventListener("click", (event) => {
+      event.stopPropagation();
+      this.strategyId = id;
+      this.focusId = id;
+      this.handlers.onStack(id);
+    });
+    toggles.append(wing, stack);
+    strategy.append(compounds, toggles, el("p", "radio"));
+    body.append(strategy, tyreHead, wear, fuel, el("p", "pit-hint"), el("div", "pit-readout"), damage, el("p", "damage-note"));
     card.append(head, body);
     card.addEventListener("click", () => {
       this.strategyId = id;
@@ -540,7 +547,7 @@ export class PitwallUI {
       const wing = card.querySelector<HTMLButtonElement>(".wing");
       if (wing) {
         wing.classList.toggle("armed", car.repairWing);
-        wing.textContent = car.repairWing ? "Cancel wing" : "New front wing";
+        wing.textContent = car.repairWing ? "Wing on" : "Wing";
         wing.disabled = car.retired || car.phase === "pit-stop" || car.phase === "finished";
       }
       const stack = card.querySelector<HTMLButtonElement>(".stack");
@@ -548,12 +555,27 @@ export class PitwallUI {
         const busy = car.phase === "pit-stop" || car.phase === "pit-lane" || car.phase === "pit-exit" || car.retired;
         stack.disabled = busy;
         stack.classList.toggle("armed", car.pitStack || (car.pitArmed && session.cars.some((other) => other.player && other.id !== car.id && other.pitArmed)));
+        stack.textContent = stack.classList.contains("armed") ? "Stacked" : "Stack";
       }
+      const radio = card.querySelector(".radio");
+      if (radio) radio.textContent = car.radio;
       const hint = card.querySelector(".pit-hint");
       if (hint) hint.textContent = car.pitHint;
       const readout = card.querySelector(".pit-readout");
       if (readout) readout.innerHTML = stopReadout(car);
     }
+  }
+
+  private paintRadar(session: RaceSession): void {
+    const cells = session.forecast.map((chance, index) => {
+      const lap = index + 1;
+      const leader = session.cars[session.order[0]];
+      const now = leader ? leader.lap === lap : index === 0;
+      const height = Math.max(3, Math.round(chance * 22));
+      return `<i class="${now ? "now" : ""}" style="height:${height}px" title="L${lap} ${Math.round(chance * 100)}%"></i>`;
+    });
+    this.radar.innerHTML = `<span>Radar</span>${cells.join("")}`;
+    this.radar.classList.toggle("wet", session.rain > 0.2);
   }
 
   private paintPitGraphic(session: RaceSession): void {

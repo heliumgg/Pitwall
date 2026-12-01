@@ -1,4 +1,4 @@
-/** Dry compounds ship in M1. Wet and intermediate are reserved for weather. */
+/** Slicks, plus intermediate and wet for rain. */
 export type CompoundId = "soft" | "medium" | "hard" | "intermediate" | "wet";
 
 export type SeriesId = "open-wheel" | "endurance" | "gt";
@@ -145,6 +145,8 @@ export interface CarPublic {
   pitLive: PitLive | null;
   lastPit: PitReport | null;
   pitHint: string;
+  /** One line from the driver, the way a team radio call reads. */
+  radio: string;
   /** Short tower tag: a running stop, STACK, DT, or a time penalty. Empty when nothing is owed. */
   towerStatus: string;
   speedKph: number;

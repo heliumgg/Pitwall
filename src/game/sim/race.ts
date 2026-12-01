@@ -18,6 +18,7 @@ import type {
 import { DamageModel } from "./damage.ts";
 import { driveDecision, type Traffic } from "./driver.ts";
 import { planPitStop, releaseIsUnsafe, stopLabel, wheelService, type PitStopPlan } from "./pitstop.ts";
+import { buildForecast, localWetness, paceAt, slickCompound, tickWeather } from "./weather.ts";
 import {
   CAR,
   driveChassis,
@@ -161,6 +162,10 @@ export class RaceSession {
   sc: { x: number; y: number; z: number; yaw: number; visible: boolean } = { x: 0, y: 0, z: 0, yaw: 0, visible: false };
   /** Pit-box camera, filled while any car is up on the jacks. */
   pitCam: { x: number; y: number; z: number; lookX: number; lookY: number; lookZ: number } | null = null;
+  readonly forecast: number[];
+  rain = 0;
+  wetness = 0;
+  lineDry = 0;
 
   private readonly world: RAPIER.World;
   private readonly sim: SimCar[];
@@ -209,7 +214,20 @@ export class RaceSession {
       car.lapStart = this.lightsOutAt;
       car.sectorStart = this.lightsOutAt;
     }
+    this.forecast = buildForecast(this.laps, this.seed);
     this.refreshHud();
+  }
+
+  /** Force a wet race for the forecast strip and the rain camera. */
+  debugSoak(): void {
+    this.rain = 0.9;
+    this.wetness = 0.66;
+    this.lineDry = 0.2;
+    for (let i = 0; i < this.forecast.length; i++) this.forecast[i] = 0.9;
+  }
+
+  carWetness(lateral: number): number {
+    return localWetness(this.wetness, this.lineDry, Math.abs(lateral) < 1.5);
   }
 
   /** Unlock roll and pitch and let recorded impacts start costing pace. */
@@ -375,6 +393,7 @@ export class RaceSession {
       for (const car of this.sim) if (!car.finished) this.finishCar(car);
     }
     this.updateSafety();
+    this.tickRain(dt);
     if (this.phase === "chequered" && this.sim.every((c) => c.finished || c.retired)) {
       this.phase = "complete";
       this.result = this.buildResult();
@@ -541,6 +560,7 @@ export class RaceSession {
       }
     }
     this.considerCheapStop(car);
+    this.considerRain(car);
 
     let pitCap = this.pitSpeedCap(car);
     if (this.flag === "sc" && car.phase === "racing") pitCap = Math.min(pitCap ?? 34, 34);
@@ -551,13 +571,15 @@ export class RaceSession {
     const surface = followPit ? 1 : off <= 0 ? 1 : Math.max(0.36, 1 - off / 8);
     const wearG = tyreFactor(car.wear);
     const compound = compoundById(this.series, car.compound);
-    const grip = compound.grip * wearG * car.damage.modifiers().grip;
+    const wetHere = this.carWetness(car.lateral);
+    const grip = paceAt(compound.grip, compound.wetGrip, wetHere) * wearG * car.damage.modifiers().grip;
     const mass = this.cls.massKg + car.fuelKg;
 
     car.noiseTimer -= dt;
     if (car.noiseTimer <= 0) {
       car.noiseTimer = 0.45 + this.rng() * 0.35;
-      car.noise = (this.rng() - 0.5) * (1 - car.consistency) * 0.045;
+      const wetJitter = 1 + Math.max(0, this.carWetness(car.lateral) - 0.35);
+      car.noise = (this.rng() - 0.5) * (1 - car.consistency) * 0.045 * wetJitter;
     }
 
     const neighbors: Traffic[] = [];
@@ -759,6 +781,34 @@ export class RaceSession {
         if (car.penaltyKind === "drive-through") car.penaltyKind = "none";
       }
     }
+  }
+
+  private tickRain(dt: number): void {
+    const leader = this.sim.reduce((best, car) => (car.lapsCompleted > best.lapsCompleted ? car : best), this.sim[0]);
+    const index = Math.max(0, Math.min(this.forecast.length - 1, leader?.lapsCompleted ?? 0));
+    const onLine = this.sim.filter((car) => car.phase === "racing" && Math.abs(car.lateral) < 1.5).length;
+    tickWeather(this, dt, this.forecast[index] ?? 0, onLine);
+  }
+
+  /** Teams do not all dive at the same moment. A later garage waits for a wetter track. */
+  private considerRain(car: SimCar): void {
+    if (car.player || car.phase !== "racing" || car.pitArmed || car.retired || car.finished) return;
+    const length = this.track.length;
+    const toEntry = (this.track.pit.entryS - car.s + length) % length;
+    const passedEntry = car.s > this.track.pit.entryS && car.s < length * 0.72;
+    if (passedEntry || toEntry < 35 || toEntry > length * 0.5) return;
+    const local = this.carWetness(car.lateral);
+    const slick = slickCompound(car.compound);
+    const interAt = 0.3 + car.teamIndex * 0.07;
+    const wetAt = 0.62 + car.teamIndex * 0.04;
+    let next: CompoundId | null = null;
+    if (slick && local > wetAt) next = "wet";
+    else if (slick && local > interAt) next = "intermediate";
+    else if (car.compound === "intermediate" && local > wetAt) next = "wet";
+    else if (!slick && local < 0.12 && this.rain < 0.16 && car.lapsCompleted < this.laps - 1) next = "medium";
+    if (!next || next === car.compound) return;
+    car.pitArmed = true;
+    car.pitCompound = next;
   }
 
   /** Safety car stops are shorter, and a teammate already in pulls the other car. */
@@ -1199,6 +1249,7 @@ export class RaceSession {
       pub.pitLive = car.phase === "pit-stop" && car.stop ? liveStop(car, this.raceTime) : null;
       pub.lastPit = car.lastPit;
       pub.pitHint = this.hintFor(car, passedEntry, toEntry, length, interval);
+      pub.radio = this.radioFor(car);
       pub.towerStatus = towerTag(car, this.raceTime);
       pub.speedKph = Math.max(0, car.speed) * 3.6;
       pub.steer = car.steer;
@@ -1235,6 +1286,21 @@ export class RaceSession {
       lookY: 0.75,
       lookZ: box.z,
     };
+  }
+
+  private radioFor(car: SimCar): string {
+    if (car.retired) return "That's the car.";
+    if (car.phase === "pit-stop") return "Stopped. Working the wheels.";
+    const local = this.carWetness(car.lateral);
+    const wear = (car.wear[0] + car.wear[1] + car.wear[2] + car.wear[3]) / 4;
+    if (car.pitArmed && (car.pitCompound === "intermediate" || car.pitCompound === "wet")) return "Box this lap. No grip on these.";
+    if (wear > 0.55) return "Tyres are gone.";
+    if (this.rain > 0.55) return "Heavy rain. I can't see the apex.";
+    if (this.rain > 0.18 && this.rain < 0.5) return "It's starting to rain.";
+    if (local > 0.4 && slickCompound(car.compound)) return "No grip. The track is wet.";
+    if (!slickCompound(car.compound) && local < 0.16) return "It's drying. The line is there.";
+    if (car.pitArmed) return "Box confirmed.";
+    return "Copy. Tyres are fine.";
   }
 
   private hintFor(car: SimCar, passedEntry: boolean, toEntry: number, length: number, interval: number | null): string {
@@ -1453,6 +1519,7 @@ function blankPublic(
     pitLive: null,
     lastPit: null,
     pitHint: "",
+    radio: "",
     towerStatus: "",
     speedKph: 0,
     steer: 0,

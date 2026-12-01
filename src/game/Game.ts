@@ -28,6 +28,7 @@ export class Game {
   private pitPauseAt = -1;
   private shot: "track" | "car" | "pit" | null = null;
   private shotHeld = false;
+  private forceRain = false;
   private incidentLatched = false;
   private pitAuto = false;
   private pitUserOverride = false;
@@ -94,6 +95,7 @@ export class Game {
       const shot = params.get("shot");
       if (shot === "track" || shot === "car" || shot === "pit") this.shot = shot;
       if (shot === "pit") this.pitDemo = true;
+      this.forceRain = params.get("rain") === "1";
       this.start({
         seriesId: "open-wheel",
         teamId: team,
@@ -111,6 +113,7 @@ export class Game {
     if (!series.raceLengths.includes(options.laps)) options = { ...options, laps: series.defaultLaps };
     this.session?.dispose();
     this.session = new RaceSession(this.track, options);
+    if (this.forceRain) this.session.debugSoak();
     this.resultsShown = false;
     this.paused = false;
     this.acc = 0;
@@ -201,6 +204,7 @@ export class Game {
           this.view.setMode("incident");
         }
         if (!session.incident) this.incidentLatched = false;
+        this.view.setWeather(session.rain, session.wetness, session.lineDry);
         this.view.render(session.cars, session.lights, this.ui.focusId, realDt, fx);
         if (this.pitPauseAt >= 0 && !this.paused) {
           const watched = session.cars.find((car) => car.player && car.phase === "pit-stop" && car.pitLive);
@@ -318,11 +322,11 @@ export class Game {
       if (next !== "pit-box") this.pitAuto = false;
     } else if (event.key === "f" || event.key === "F") {
       this.forceCrash();
-    } else if (event.key === "s" || event.key === "m" || event.key === "h") {
-      const compound = event.key === "s" ? "soft" : event.key === "m" ? "medium" : "hard";
+    } else if (event.key === "s" || event.key === "m" || event.key === "h" || event.key === "i" || event.key === "w") {
+      const compound = event.key === "s" ? "soft" : event.key === "m" ? "medium" : event.key === "h" ? "hard" : event.key === "i" ? "intermediate" : event.key === "w" ? "wet" : null;
       const id = this.ui.focusId;
       const car = this.session.cars[id];
-      if (car?.player) this.session.armPit(id, compound);
+      if (car?.player && compound) this.session.armPit(id, compound);
     }
   }
 }
