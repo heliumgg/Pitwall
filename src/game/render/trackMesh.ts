@@ -382,9 +382,23 @@ function scenery(track: Track, group: THREE.Group): void {
     glazing.position.set(pose.x - pose.nx * pitSide * 3.9, 3.4, pose.z - pose.nz * pitSide * 3.9);
     glazing.quaternion.setFromAxisAngle(UP, pose.yaw);
     group.add(glazing);
+    const markWhite = new THREE.MeshStandardMaterial({ color: 0xf4f1ea, roughness: 0.55 });
     boxes.forEach((box, i) => {
       const doorPose = track.pointAt(box.sTrack, pitSide * (track.pit.lateral + track.pit.halfWidth + 2.2));
       const hue = ["#d0121a", "#2f6fed", "#f0a202", "#7a3cff", "#ff6a2a"][i % 5];
+      const marks = new THREE.Group();
+      const paint = new THREE.MeshStandardMaterial({ color: hue, roughness: 0.5, metalness: 0.05 });
+      const rail = new THREE.BoxGeometry(0.08, 0.015, 5.2);
+      const left = new THREE.Mesh(rail, markWhite);
+      const right = new THREE.Mesh(rail, markWhite);
+      left.position.x = -0.9;
+      right.position.x = 0.9;
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.018, 0.1), paint);
+      bar.position.set(0, 0.004, 1.72);
+      marks.add(left, right, bar);
+      marks.position.set(box.x, 0.025, box.z);
+      marks.rotation.y = box.yaw;
+      group.add(marks);
       const door = new THREE.Mesh(
         new THREE.BoxGeometry(6.2, 2.6, 0.25),
         new THREE.MeshStandardMaterial({ color: hue, roughness: 0.45, metalness: 0.2 }),

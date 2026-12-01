@@ -2,7 +2,7 @@ import { compoundById, getSeries, SERIES, type SeriesConfig, type TeamConfig } f
 import { formatClock, formatGap, formatLap } from "../math.ts";
 import type { RaceSession } from "../sim/race.ts";
 import type { Track } from "../track/circuit.ts";
-import type { CameraMode, CarPublic, CompoundId, RaceResult, StartOptions } from "../types.ts";
+import type { CameraMode, CarPublic, CompoundId, RaceResult, StartOptions, WheelFault } from "../types.ts";
 
 export interface PitwallHandlers {
   onStart: (options: StartOptions) => void;
@@ -11,6 +11,7 @@ export interface PitwallHandlers {
   onCamera: (mode: CameraMode) => void;
   onFocus: (id: number) => void;
   onBox: (id: number, compound: CompoundId) => void;
+  onStack: (id: number) => void;
   onRepairWing: (id: number) => void;
   onForceCrash: () => void;
   onMenu: () => void;
@@ -23,6 +24,7 @@ const CAMERAS: { id: CameraMode; label: string }[] = [
   { id: "tv-sweeper", label: "Sweep" },
   { id: "overhead", label: "Overhead" },
   { id: "incident", label: "Incident" },
+  { id: "pit-box", label: "Pit" },
   { id: "auto", label: "Auto" },
 ];
 
@@ -37,6 +39,7 @@ export class PitwallUI {
   private readonly flagReadout: HTMLElement;
   private readonly lightRow: HTMLElement;
   private readonly banner: HTMLElement;
+  private readonly pitGraphic: HTMLElement;
   private readonly towerBody: HTMLElement;
   private readonly carStack: HTMLElement;
   private readonly startButton: HTMLButtonElement;
@@ -99,6 +102,7 @@ export class PitwallUI {
     this.lightRow = el("div", "light-row");
     for (let i = 0; i < 5; i++) this.lightRow.appendChild(el("i", "lamp"));
     this.banner = el("div", "banner");
+    this.pitGraphic = el("div", "pit-graphic");
     const camBar = el("div", "bezel foot");
     for (const cam of CAMERAS) {
       const button = el("button", "cam", cam.label) as HTMLButtonElement;
@@ -107,7 +111,7 @@ export class PitwallUI {
       button.addEventListener("click", () => this.handlers.onCamera(cam.id));
       camBar.appendChild(button);
     }
-    feed.append(head, this.stage, this.lightRow, this.banner, camBar);
+    feed.append(head, this.stage, this.lightRow, this.banner, this.pitGraphic, camBar);
 
     const tower = el("section", "monitor tower");
     const towerHead = el("div", "bezel");
@@ -241,8 +245,20 @@ export class PitwallUI {
       cells[2].textContent = car.driver;
       cells[3].textContent = car.position === 1 ? "LEADER" : formatGap(car.gap, car.lapsDown);
       const pitting = car.phase === "pit-lane" || car.phase === "pit-stop" || car.phase === "pit-exit";
-      cells[4].textContent = car.retired ? "DNF" : pitting ? "PIT" : session.flag === "sc" && car.position === 1 ? "SC" : car.position === 1 ? "—" : formatGap(car.interval, car.intervalLapsDown);
-      cells[4].className = car.retired ? "dnf" : pitting ? "pit" : "";
+      const liveClock = car.phase === "pit-stop" && car.pitLive ? car.pitLive.elapsed.toFixed(2) : "";
+      const tower = liveClock || car.towerStatus;
+      cells[4].textContent = car.retired
+        ? "DNF"
+        : tower
+          ? tower
+          : pitting
+            ? "PIT"
+            : session.flag === "sc" && car.position === 1
+              ? "SC"
+              : car.position === 1
+                ? "—"
+                : formatGap(car.interval, car.intervalLapsDown);
+      cells[4].className = car.retired ? "dnf" : car.pitStack ? "stack" : car.towerStatus === "DT" || car.towerStatus.startsWith("+") ? "penalty" : pitting || liveClock ? "pit" : "";
       cells[5].textContent = formatLap(car.lastLap);
       const compound = compoundById(session.series, car.compound);
       cells[6].textContent = `${compound.letter} ${car.tyreAge.toFixed(1)}`;
@@ -252,6 +268,7 @@ export class PitwallUI {
       row.style.setProperty("--team", car.color);
     }
     this.paintCars(session);
+    this.paintPitGraphic(session);
   }
 
   setCameraLabel(label: string, mode: CameraMode): void {
@@ -429,7 +446,16 @@ export class PitwallUI {
         this.handlers.onRepairWing(id);
       });
       boxRow.appendChild(wing);
-      body.append(tyreHead, wear, fuel, damage, el("p", "damage-note"), boxRow);
+      const stack = el("button", "box stack", "Stack both") as HTMLButtonElement;
+      stack.type = "button";
+      stack.addEventListener("click", (event) => {
+        event.stopPropagation();
+        this.strategyId = id;
+        this.focusId = id;
+        this.handlers.onStack(id);
+      });
+      boxRow.appendChild(stack);
+      body.append(tyreHead, wear, fuel, damage, el("p", "damage-note"), el("p", "pit-hint"), el("div", "pit-readout"), boxRow);
     card.append(head, body);
     card.addEventListener("click", () => {
       this.strategyId = id;
@@ -488,7 +514,7 @@ export class PitwallUI {
               : "All bodywork intact";
       }
       const locked = car.phase === "pit-stop" || car.phase === "finished" || car.phase === "pit-lane" || car.phase === "pit-exit";
-      card.querySelectorAll<HTMLButtonElement>(".box").forEach((button) => {
+      card.querySelectorAll<HTMLButtonElement>(".box[data-compound]").forEach((button) => {
         const compoundId = button.dataset.compound as CompoundId;
         const def = session.series.compounds.find((item) => item.id === compoundId);
         const armed = car.pitArmed && car.pitCompound === compoundId;
@@ -503,8 +529,72 @@ export class PitwallUI {
         wing.textContent = car.repairWing ? "Cancel wing" : "New front wing";
         wing.disabled = car.retired || car.phase === "pit-stop" || car.phase === "finished";
       }
+      const stack = card.querySelector<HTMLButtonElement>(".stack");
+      if (stack) {
+        const busy = car.phase === "pit-stop" || car.phase === "pit-lane" || car.phase === "pit-exit" || car.retired;
+        stack.disabled = busy;
+        stack.classList.toggle("armed", car.pitStack || (car.pitArmed && session.cars.some((other) => other.player && other.id !== car.id && other.pitArmed)));
+      }
+      const hint = card.querySelector(".pit-hint");
+      if (hint) hint.textContent = car.pitHint;
+      const readout = card.querySelector(".pit-readout");
+      if (readout) readout.innerHTML = stopReadout(car);
     }
   }
+
+  private paintPitGraphic(session: RaceSession): void {
+    const focus = session.cars[this.focusId];
+    const car = focus?.player && (focus.phase === "pit-stop" || focus.phase === "pit-exit")
+      ? focus
+      : session.cars.find((candidate) => candidate.player && candidate.phase === "pit-stop")
+        ?? session.cars.find((candidate) => candidate.phase === "pit-stop");
+    if (!car || (!car.pitLive && !car.lastPit)) {
+      this.pitGraphic.classList.remove("show");
+      this.pitGraphic.innerHTML = "";
+      return;
+    }
+    const live = car.pitLive;
+    const report = car.lastPit;
+    const clock = live ? live.elapsed.toFixed(2) : (report?.stationary.toFixed(2) ?? "");
+    const label = live?.label ?? (car.phase === "pit-exit" ? "RELEASED" : "STOP");
+    const wheels = live ? live.wheels.map((wheel, index) => wheelLine(index, Math.max(0, Math.min(live.elapsed, wheel.done) - wheel.gunOn), wheel.fault, live.elapsed >= wheel.done)) : report ? report.wheels.map((time, index) => wheelLine(index, time, report.faults[index], true)) : [];
+    const tags = [
+      live?.underSc || report?.underSc ? "SC" : "",
+      live?.wing || report?.wing ? "WING" : "",
+      live?.penaltyNote || report?.penaltyNote || "",
+    ].filter(Boolean);
+    this.pitGraphic.classList.add("show");
+    this.pitGraphic.innerHTML = `<div class="pit-clock"><b>${clock}</b><span>STATIONARY</span></div><div class="pit-meta"><strong>${car.number} ${car.driver}</strong><em>${label}</em>${tags.map((tag) => `<i>${tag}</i>`).join("")}</div><ol>${wheels.join("")}</ol>`;
+  }
+}
+
+const CORNERS = ["FL", "FR", "RL", "RR"];
+
+function wheelLine(index: number, seconds: number, fault: WheelFault, done: boolean): string {
+  const name = CORNERS[index] ?? "W";
+  const tag = fault === "slow-gun" ? " SLOW" : fault === "cross-thread" ? " X-THREAD" : "";
+  return `<li class="${done ? "done" : ""}"><span>${name}</span><b>${seconds.toFixed(2)}</b><small>${tag}</small></li>`;
+}
+
+function stopReadout(car: CarPublic): string {
+  const live = car.pitLive;
+  const report = car.lastPit;
+  if (!live && !report) return "";
+  const wheels = live
+    ? live.wheels.map((wheel, index) => {
+        const shown = Math.max(0, Math.min(live.elapsed, wheel.done) - wheel.gunOn);
+        const tag = wheel.fault === "none" ? "" : wheel.fault === "slow-gun" ? " slow" : " x-thread";
+        return `${CORNERS[index]} ${shown.toFixed(2)}${tag}`;
+      })
+    : report!.wheels.map((time, index) => {
+        const fault = report!.faults[index];
+        const tag = fault === "slow-gun" ? " slow" : fault === "cross-thread" ? " x-thread" : "";
+        return `${CORNERS[index]} ${time.toFixed(2)}${tag}`;
+      });
+  const clock = live ? `Stationary ${live.elapsed.toFixed(2)} / ${live.stationary.toFixed(2)}` : `Last stop ${report!.stationary.toFixed(2)}s`;
+  const extra = live?.penaltyNote || report?.penaltyNote || "";
+  const sc = (live?.underSc || report?.underSc) ? " · under SC" : "";
+  return `${clock}${sc}${extra ? ` · ${extra}` : ""}<br>${wheels.join("  ")}`;
 }
 
 function pitStatus(car: CarPublic): string {

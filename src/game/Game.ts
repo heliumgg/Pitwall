@@ -23,7 +23,12 @@ export class Game {
   private lightsOutHeard = false;
   private running = false;
   private crashPending = false;
+  private pitDemo = false;
+  private pitPauseAt = -1;
   private incidentLatched = false;
+  private pitAuto = false;
+  private pitUserOverride = false;
+  private cameraBeforePit: CameraMode = "chase";
 
   constructor(root: HTMLElement) {
     this.ui = new PitwallUI(root, {
@@ -38,11 +43,14 @@ export class Game {
       onCamera: (mode) => {
         this.camera = mode;
         this.view?.setMode(mode);
+        this.pitUserOverride = true;
+        if (mode !== "pit-box") this.pitAuto = false;
       },
       onFocus: (id) => {
         this.ui.focusId = id;
       },
       onBox: (id, compound) => this.session?.armPit(id, compound),
+      onStack: (id) => this.session?.armStack(id),
       onRepairWing: (id) => this.session?.repairFrontWing(id),
       onForceCrash: () => this.forceCrash(),
       onMenu: () => this.backToMenu(),
@@ -74,6 +82,9 @@ export class Game {
       const speed = Number(params.get("speed") ?? "1");
       if (speed === 1 || speed === 2 || speed === 4) this.speed = speed;
       this.crashPending = params.get("crash") === "1";
+      this.pitDemo = params.get("pitdemo") === "1";
+      const pauseAt = Number(params.get("pitpause"));
+      this.pitPauseAt = Number.isFinite(pauseAt) && params.has("pitpause") ? pauseAt : -1;
       const team = params.get("team") ?? "vale";
       this.start({
         seriesId: "open-wheel",
@@ -108,6 +119,17 @@ export class Game {
     }
     this.view.mountCars(this.session.cars, this.session.cls.rideHeight);
     this.view.setMode(this.camera);
+    this.pitAuto = false;
+    this.pitUserOverride = false;
+    if (this.pitDemo) {
+      const id = this.session.playerIds[0] ?? 0;
+      this.session.debugOpenPit(id, "medium", { commit: true });
+      this.ui.focusId = id;
+      this.cameraBeforePit = this.camera;
+      this.camera = "pit-box";
+      this.view.setMode("pit-box");
+      this.pitAuto = true;
+    }
     this.view.resize(this.ui.stage.clientWidth, this.ui.stage.clientHeight);
     this.ui.beginRace(this.session);
     if (!this.running) {
@@ -149,14 +171,20 @@ export class Game {
           debris: session.debrisView,
           sc: session.sc,
           incident: session.incident,
+          pitCam: session.pitCam,
         };
-        if (session.incident && !this.incidentLatched) {
+        this.followPitBox(session);
+        if (session.incident && !this.incidentLatched && this.camera !== "pit-box") {
           this.incidentLatched = true;
           this.camera = "incident";
           this.view.setMode("incident");
         }
         if (!session.incident) this.incidentLatched = false;
         this.view.render(session.cars, session.lights, this.ui.focusId, realDt, fx);
+        if (this.pitPauseAt >= 0 && !this.paused) {
+          const watched = session.cars.find((car) => car.player && car.phase === "pit-stop" && car.pitLive);
+          if (watched && watched.pitLive && watched.pitLive.elapsed >= this.pitPauseAt) this.paused = true;
+        }
         if (this.crashPending && session.phase === "green" && session.raceTime > 6) {
           const candidate = session.cars.find((car) => car.player && car.speedKph > 100);
           if (candidate) {
@@ -214,6 +242,22 @@ export class Game {
     osc.stop(t + 0.1);
   }
 
+  private followPitBox(session: RaceSession): void {
+    const own = session.cars.find((car) => car.player && car.id === this.ui.focusId && (car.phase === "pit-stop" || (car.phase === "pit-exit" && this.pitAuto)))
+      ?? session.cars.find((car) => car.player && (car.phase === "pit-stop" || (car.phase === "pit-exit" && this.pitAuto)));
+    if (own && !this.pitUserOverride && this.camera !== "pit-box") {
+      this.cameraBeforePit = this.camera;
+      this.camera = "pit-box";
+      this.view?.setMode("pit-box");
+      this.pitAuto = true;
+    } else if (!own && this.pitAuto && this.camera === "pit-box") {
+      this.camera = this.cameraBeforePit;
+      this.view?.setMode(this.camera);
+      this.pitAuto = false;
+      this.pitUserOverride = false;
+    }
+  }
+
   private forceCrash(): void {
     const id = this.ui.focusId >= 0 ? this.ui.focusId : this.session?.playerIds[0];
     this.session?.debugForceCrash(id);
@@ -237,10 +281,12 @@ export class Game {
       this.paused = false;
     }
     else if (event.key === "c" || event.key === "C") {
-      const order: CameraMode[] = ["chase", "tv-start", "tv-hairpin", "tv-sweeper", "overhead", "incident", "auto"];
+      const order: CameraMode[] = ["chase", "tv-start", "tv-hairpin", "tv-sweeper", "overhead", "incident", "pit-box", "auto"];
       const next = order[(order.indexOf(this.camera) + 1) % order.length] ?? "chase";
       this.camera = next;
       this.view?.setMode(next);
+      this.pitUserOverride = true;
+      if (next !== "pit-box") this.pitAuto = false;
     } else if (event.key === "f" || event.key === "F") {
       this.forceCrash();
     } else if (event.key === "s" || event.key === "m" || event.key === "h") {

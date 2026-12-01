@@ -7,13 +7,17 @@ import type {
   CarPublic,
   CompoundId,
   LightState,
+  PitLive,
+  PitReport,
   RaceResult,
   ResultRow,
   SessionPhase,
   StartOptions,
+  WheelFault,
 } from "../types.ts";
 import { DamageModel } from "./damage.ts";
 import { driveDecision, type Traffic } from "./driver.ts";
+import { planPitStop, releaseIsUnsafe, stopLabel, wheelService, type PitStopPlan } from "./pitstop.ts";
 import {
   CAR,
   driveChassis,
@@ -34,6 +38,11 @@ interface PitRecord {
   from: CompoundId;
   to: CompoundId;
   duration: number;
+  wheels: [number, number, number, number];
+  faults: [WheelFault, WheelFault, WheelFault, WheelFault];
+  wing: boolean;
+  underSc: boolean;
+  penaltyNote: string;
 }
 
 interface SimCar {
@@ -72,6 +81,18 @@ interface SimCar {
   pitStopUntil: number;
   pitStarted: number;
   pitLaneEntered: number;
+  stop: PitStopPlan | null;
+  holdExtra: number;
+  releaseChecked: boolean;
+  penaltyKind: PitLive["penalty"];
+  penaltyNote: string;
+  penaltyUntil: number;
+  driveThrough: boolean;
+  driveThroughPending: boolean;
+  /** Set once the penalty pass itself has gone through the lane. */
+  servedDriveThrough: boolean;
+  stacking: boolean;
+  lastPit: PitReport | null;
   refuelTo: number;
   pits: PitRecord[];
   releaseTime: number;
@@ -138,6 +159,8 @@ export class RaceSession {
   readonly sparks: { x: number; y: number; z: number; life: number }[] = [];
   readonly debrisView: { id: number; x: number; y: number; z: number; qx: number; qy: number; qz: number; qw: number; color: string }[] = [];
   sc: { x: number; y: number; z: number; yaw: number; visible: boolean } = { x: 0, y: 0, z: 0, yaw: 0, visible: false };
+  /** Pit-box camera, filled while any car is up on the jacks. */
+  pitCam: { x: number; y: number; z: number; lookX: number; lookY: number; lookZ: number } | null = null;
 
   private readonly world: RAPIER.World;
   private readonly sim: SimCar[];
@@ -244,6 +267,57 @@ export class RaceSession {
     car.pitCompound = compound;
   }
 
+  /** Box both of the player's cars. The one that arrives second waits outside the box. */
+  armStack(id: number): void {
+    const car = this.sim[id];
+    if (!car?.player || car.retired || car.finished) return;
+    const compound = car.pitCompound ?? "medium";
+    for (const mate of this.sim) {
+      if (!mate.player || mate.teamIndex !== car.teamIndex || mate.retired || mate.finished) continue;
+      if (mate.phase === "pit-lane" || mate.phase === "pit-stop" || mate.phase === "pit-exit") continue;
+      mate.pitArmed = true;
+      mate.pitCompound = compound;
+    }
+  }
+
+  /**
+   * Place a car in its pit box, or stacked behind a teammate.
+   * `commit` starts the stop on the marks. Used by the pit-stop test and the demo.
+   */
+  debugOpenPit(id: number, compound: CompoundId, opts?: { commit?: boolean; behind?: boolean; wing?: boolean }): void {
+    const car = this.sim[id];
+    if (!car || car.retired || car.finished) return;
+    if (this.phase === "prestart" || !this.lights.out) {
+      this.raceTime = Math.max(this.raceTime, this.lightsOutAt);
+      this.lights.out = true;
+      this.lights.lit = 0;
+      this.phase = "green";
+    }
+    const box = this.boxFor(car);
+    const back = opts?.behind ? 16 : 2.2;
+    const pose = this.track.pointAt(box.sTrack - back, this.track.pit.lateral);
+    const proj = this.track.project(pose.x, pose.z, 0);
+    car.phase = "pit-lane";
+    car.pitArmed = true;
+    car.pitCompound = compound;
+    car.repairWing = Boolean(opts?.wing);
+    car.pitLaneEntered = this.raceTime;
+    car.s = proj.s;
+    car.hint = proj.index;
+    car.lateral = proj.lateral;
+    car.speed = opts?.commit ? 0 : 3;
+    car.stuck = 0;
+    car.inverted = 0;
+    car.stacking = false;
+    wakeDynamic(car.chassis.body, this.crashPhysics);
+    car.chassis.body.setTranslation({ x: pose.x, y: this.cls.rideHeight, z: pose.z }, true);
+    quatFromYaw(pose.yaw, yawQ);
+    car.chassis.body.setRotation(yawQ, true);
+    car.chassis.body.setLinvel({ x: pose.tx * car.speed, y: 0, z: pose.tz * car.speed }, true);
+    car.chassis.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    if (opts?.commit) this.beginStop(car);
+  }
+
   dispose(): void {
     this.world.free();
   }
@@ -268,7 +342,8 @@ export class RaceSession {
       if (car.phase === "pit-stop") {
         const box = this.boxFor(car);
         holdKinematic(car.chassis.body, box.x, this.cls.rideHeight, box.z, box.yaw);
-        if (this.raceTime >= car.pitStopUntil) this.completeStop(car);
+        car.speed = 0;
+        this.advanceStop(car);
         continue;
       }
       if (car.phase === "finished") {
@@ -398,6 +473,17 @@ export class RaceSession {
         pitStopUntil: 0,
         pitStarted: 0,
         pitLaneEntered: 0,
+        stop: null,
+        holdExtra: 0,
+        releaseChecked: false,
+        penaltyKind: "none",
+        penaltyNote: "",
+        penaltyUntil: 0,
+        driveThrough: false,
+        driveThroughPending: false,
+        servedDriveThrough: false,
+        stacking: false,
+        lastPit: null,
         refuelTo: 0,
         pits: [],
         releaseTime: 0,
@@ -454,6 +540,7 @@ export class RaceSession {
         car.pitCompound = car.plan[car.nextStop].compound;
       }
     }
+    this.considerCheapStop(car);
 
     let pitCap = this.pitSpeedCap(car);
     if (this.flag === "sc" && car.phase === "racing") pitCap = Math.min(pitCap ?? 34, 34);
@@ -587,7 +674,8 @@ export class RaceSession {
     const upY = 1 - 2 * (rot.x * rot.x + rot.z * rot.z);
     if (upY < 0.25) car.inverted += dt;
     else car.inverted = 0;
-    if (along < 2.4 && car.phase !== "pit-stop") car.stuck += dt;
+    const queued = car.phase === "pit-lane" && this.sim.some((other) => other !== car && other.teamIndex === car.teamIndex && other.phase === "pit-stop");
+    if (along < 2.4 && car.phase !== "pit-stop" && !queued) car.stuck += dt;
     else car.stuck = 0;
     const buried = car.phase === "racing" && Math.abs(car.lateral) > this.track.wallLat - 0.5;
     if ((car.inverted > 2.4 && car.damage.hitAge < 3) || y < -1 || y > 6) this.retire(car, "inverted");
@@ -625,7 +713,7 @@ export class RaceSession {
     let dist = box.sTrack - car.s;
     const mate = this.sim.find((other) => other !== car && other.teamIndex === car.teamIndex && other.phase === "pit-stop");
     if (mate) {
-      const queue = mate.s - 14 - car.s;
+      const queue = this.boxFor(mate).sTrack - 14 - car.s;
       if (queue > 0) dist = Math.min(dist, queue);
     }
     return dist;
@@ -639,64 +727,187 @@ export class RaceSession {
         car.pitLaneEntered = this.raceTime;
       }
     }
-    if (car.phase === "pit-lane") {
+    if (car.phase === "pit-lane" && car.driveThrough) {
+      car.stacking = false;
+      const box = this.boxFor(car);
+      const timedOut = this.raceTime - car.pitLaneEntered > 22;
+      if (car.s > box.sTrack + 8 || timedOut) {
+        car.servedDriveThrough = true;
+        car.phase = "pit-exit";
+      }
+    } else if (car.phase === "pit-lane") {
       const box = this.boxFor(car);
       const along = box.sTrack - car.s;
       const occupied = this.sim.some((other) => other !== car && other.teamIndex === car.teamIndex && other.phase === "pit-stop");
-      const timedOut = this.raceTime - car.pitLaneEntered > 18;
-      if ((along < 6 && Math.abs(car.speed) < 6 && !occupied) || along < -8 || timedOut) {
-        this.beginStop(car);
-      }
+      car.stacking = occupied;
+      const onMarks = (along < 6 && Math.abs(car.speed) < 6) || along < -8;
+      const timedOut = this.raceTime - car.pitLaneEntered > 22;
+      if (!occupied && (onMarks || timedOut)) this.beginStop(car);
+    } else {
+      car.stacking = false;
     }
     if (car.phase === "pit-exit" && (car.s > pit.exitS + 6 || (car.s > pit.exitS - 8 && Math.abs(car.lateral) < this.track.halfWidth + 1))) {
       car.phase = "racing";
-      car.pitArmed = false;
-      car.pitCompound = null;
+      if (car.driveThrough && !car.servedDriveThrough) {
+        car.pitArmed = true;
+        car.pitCompound = car.compound;
+      } else {
+        car.pitArmed = false;
+        car.pitCompound = null;
+        car.driveThrough = false;
+        car.servedDriveThrough = false;
+        if (car.penaltyKind === "drive-through") car.penaltyKind = "none";
+      }
+    }
+  }
+
+  /** Safety car stops are shorter, and a teammate already in pulls the other car. */
+  private considerCheapStop(car: SimCar): void {
+    if (car.player || car.phase !== "racing" || car.pitArmed || car.retired || car.finished) return;
+    if (car.nextStop >= car.plan.length) return;
+    const length = this.track.length;
+    const toEntry = (this.track.pit.entryS - car.s + length) % length;
+    const passedEntry = car.s > this.track.pit.entryS && car.s < length * 0.72;
+    const canReach = !passedEntry && toEntry > 20 && toEntry < length * 0.45;
+    if (!canReach) return;
+    const mate = this.sim.find((other) => other !== car && other.teamIndex === car.teamIndex);
+    const mateIn = Boolean(
+      mate && (mate.pitArmed || mate.phase === "pit-lane" || mate.phase === "pit-stop" || mate.phase === "pit-exit"),
+    );
+    if (car.lapsCompleted < 1) return;
+    const want = car.plan[car.nextStop].lap;
+    const wear = (car.wear[0] + car.wear[1] + car.wear[2] + car.wear[3]) / 4;
+    const underSc = this.flag === "sc";
+    const inWindow = car.lapsCompleted >= want - 2 && car.lapsCompleted <= want;
+    if (!inWindow && !(underSc && wear > 0.45)) return;
+    const crowded = this.sim.some((other) => {
+      if (other === car || other.teamIndex === car.teamIndex || !other.pitArmed || other.phase !== "racing") return false;
+      const gap = (car.s - other.s + length) % length;
+      return gap > 0 && gap < 28;
+    });
+    if (crowded && !mateIn) return;
+    if (underSc || mateIn) {
+      car.pitArmed = true;
+      car.pitCompound = car.plan[car.nextStop].compound;
     }
   }
 
   private beginStop(car: SimCar): void {
     const box = this.boxFor(car);
     const compound = car.pitCompound ?? car.compound;
-    let duration = this.cls.pitStopBaseSec * car.team.crew + car.pitJitter;
-    if (car.repairWing) duration += 5.2;
+    let refuelSec = 0;
     if (this.series.refuelAllowed && this.cls.refuelKgPerSec > 0) {
       const target = Math.min(this.cls.fuelCapacityKg, this.laps * this.cls.fuelKgPerLap * 1.12);
       const add = Math.max(0, target - car.fuelKg);
-      duration += add / this.cls.refuelKgPerSec;
+      refuelSec = add / this.cls.refuelKgPerSec;
       car.refuelTo = target;
     } else {
       car.refuelTo = car.fuelKg;
     }
+    const plan = planPitStop({
+      baseSec: this.cls.pitStopBaseSec,
+      crew: car.team.crew,
+      jitter: car.pitJitter,
+      wing: car.repairWing,
+      underSafetyCar: this.flag === "sc",
+      refuelSec,
+      rand: mulberry32((this.seed + car.id * 97 + car.pits.length * 13 + (car.repairWing ? 29 : 0)) >>> 0),
+    });
+    car.stop = plan;
+    car.holdExtra = 0;
+    car.releaseChecked = false;
+    car.penaltyKind = "none";
+    car.penaltyNote = "";
+    car.stacking = false;
     car.phase = "pit-stop";
     car.pitStarted = this.raceTime;
-    car.pitStopUntil = this.raceTime + duration;
+    car.pitStopUntil = this.raceTime + plan.stationary;
     car.pitCompound = compound;
     holdKinematic(car.chassis.body, box.x, this.cls.rideHeight, box.z, box.yaw);
     car.speed = 0;
     car.stuck = 0;
   }
 
+  private advanceStop(car: SimCar): void {
+    const plan = car.stop;
+    if (!plan) {
+      this.completeStop(car);
+      return;
+    }
+    const elapsed = this.raceTime - car.pitStarted;
+    if (!car.releaseChecked && elapsed >= plan.stationary) {
+      car.releaseChecked = true;
+      const box = this.boxFor(car);
+      const unsafe = releaseIsUnsafe({
+        boxS: box.sTrack,
+        selfId: car.id,
+        cars: this.sim.map((other) => ({ id: other.id, s: other.s, speed: other.speed, phase: other.phase })),
+      });
+      if (unsafe) {
+        const penaltyRoll = mulberry32((this.seed + 400 + car.id * 17 + car.pits.length) >>> 0)();
+        if (penaltyRoll < 0.68) {
+          car.holdExtra = 2.2;
+          car.penaltyKind = "hold";
+          car.penaltyNote = "+2.2s";
+          car.pitStopUntil = car.pitStarted + plan.stationary + car.holdExtra;
+        } else {
+          car.penaltyKind = "drive-through";
+          car.penaltyNote = "DT";
+          car.driveThroughPending = true;
+          this.completeStop(car);
+          return;
+        }
+      }
+    }
+    if (elapsed >= plan.stationary + car.holdExtra) this.completeStop(car);
+  }
+
   private completeStop(car: SimCar): void {
     const next = car.pitCompound ?? car.compound;
     const from = car.compound;
+    const plan = car.stop;
     car.compound = next;
     car.wear = [0, 0, 0, 0];
     car.stintProgress = car.progress;
     car.fuelKg = car.refuelTo;
+    const wing = car.repairWing;
     if (car.repairWing) {
       car.damage.repairFrontWing();
       car.repairWing = false;
     }
-    car.pits.push({
+    const duration = Math.max(0, this.raceTime - car.pitStarted);
+    const wheels: [number, number, number, number] = plan
+      ? [wheelService(plan.wheels[0]), wheelService(plan.wheels[1]), wheelService(plan.wheels[2]), wheelService(plan.wheels[3])]
+      : [0, 0, 0, 0];
+    const faults: PitRecord["faults"] = plan
+      ? [plan.wheels[0].fault, plan.wheels[1].fault, plan.wheels[2].fault, plan.wheels[3].fault]
+      : ["none", "none", "none", "none"];
+    const record: PitRecord = {
       lap: Math.max(1, car.pub.lap),
       from,
       to: next,
-      duration: this.raceTime - car.pitStarted,
-    });
+      duration,
+      wheels,
+      faults,
+      wing,
+      underSc: plan?.underSc ?? false,
+      penaltyNote: car.penaltyNote,
+    };
+    car.pits.push(record);
+    car.lastPit = {
+      stationary: duration,
+      wheels,
+      faults,
+      wing,
+      underSc: record.underSc,
+      penaltyNote: car.penaltyNote,
+    };
+    if (car.penaltyNote) car.penaltyUntil = this.raceTime + 16;
     car.nextStop += 1;
+    car.stop = null;
     car.phase = "pit-exit";
     car.pitArmed = false;
+    car.stacking = false;
     const pose = this.track.pointAt(car.s, this.track.pit.lateral);
     wakeDynamic(car.chassis.body, this.crashPhysics);
     const launch = 14;
@@ -704,6 +915,13 @@ export class RaceSession {
     car.chassis.body.setTranslation({ x: pose.x, y: this.cls.rideHeight, z: pose.z }, true);
     quatFromYaw(pose.yaw, yawQ);
     car.chassis.body.setRotation(yawQ, true);
+    if (car.driveThroughPending) {
+      car.driveThroughPending = false;
+      car.driveThrough = true;
+      car.servedDriveThrough = false;
+      car.pitArmed = true;
+      car.pitCompound = car.compound;
+    }
   }
 
   private finishCar(car: SimCar): void {
@@ -977,6 +1195,11 @@ export class RaceSession {
       pub.pitCompound = car.pitCompound;
       pub.pitThisLap = car.pitArmed && !passedEntry && toEntry < length * 0.5;
       pub.pitCountdown = car.phase === "pit-stop" ? Math.max(0, car.pitStopUntil - this.raceTime) : 0;
+      pub.pitStack = car.stacking;
+      pub.pitLive = car.phase === "pit-stop" && car.stop ? liveStop(car, this.raceTime) : null;
+      pub.lastPit = car.lastPit;
+      pub.pitHint = this.hintFor(car, passedEntry, toEntry, length, interval);
+      pub.towerStatus = towerTag(car, this.raceTime);
       pub.speedKph = Math.max(0, car.speed) * 3.6;
       pub.steer = car.steer;
       pub.braking = car.brake > 0.2;
@@ -992,6 +1215,44 @@ export class RaceSession {
       pub.pose.qz = rot.z;
       pub.pose.qw = rot.w;
     });
+    this.pitCam = this.pickPitCam();
+  }
+
+  private pickPitCam(): RaceSession["pitCam"] {
+    const stopped = this.sim.find((car) => car.player && car.phase === "pit-stop")
+      ?? this.sim.find((car) => car.phase === "pit-stop");
+    if (!stopped) return null;
+    const box = this.boxFor(stopped);
+    const pitSide = Math.sign(this.track.pit.lateral) || 1;
+    // Stand in the pit lane, on the track side of the car, so the garage wall
+    // is behind the stop instead of in the lens.
+    const cam = this.track.pointAt(box.sTrack - 8, this.track.pit.lateral - pitSide * (this.track.pit.halfWidth - 0.4));
+    return {
+      x: cam.x,
+      y: 2.5,
+      z: cam.z,
+      lookX: box.x,
+      lookY: 0.75,
+      lookZ: box.z,
+    };
+  }
+
+  private hintFor(car: SimCar, passedEntry: boolean, toEntry: number, length: number, interval: number | null): string {
+    if (car.retired) return "Retired";
+    if (car.phase === "pit-stop") return car.penaltyKind === "hold" ? "Unsafe release · held in the box" : "In the box";
+    if (car.driveThrough) return "Drive-through to serve";
+    if (car.stacking) return "Stack · waiting on the teammate";
+    if (!car.player) return "";
+    const entryAhead = !passedEntry && toEntry < length * 0.55;
+    if (this.flag === "sc" && entryAhead) return "SC window · cheap stop";
+    const mate = this.sim.find((other) => other !== car && other.player && other.teamIndex === car.teamIndex);
+    const mateIn = Boolean(mate && (mate.pitArmed || mate.phase === "pit-lane" || mate.phase === "pit-stop"));
+    if (mateIn && !car.pitArmed && entryAhead) return "Teammate is in · stack available";
+    const wear = (car.wear[0] + car.wear[1] + car.wear[2] + car.wear[3]) / 4;
+    if (interval !== null && interval < 2.4 && interval > 0.35 && wear > 0.22 && entryAhead) return "Undercut window";
+    if (wear > 0.42 && entryAhead) return "Window · tyres going off";
+    if (car.pitArmed) return car.pub.pitThisLap ? "Boxed this lap" : "Boxed · next time past the entry";
+    return "Tyres are fine · hold";
   }
 
   private buildResult(): RaceResult {
@@ -1020,7 +1281,11 @@ export class RaceSession {
         totalTime: index === 0 ? car.finishTime : null,
         bestLap: car.bestLap,
         pits: car.pits.length,
-        pitSummary: car.pits.map((p) => `${p.from[0].toUpperCase()}→${p.to[0].toUpperCase()} L${p.lap}`).join("  ") || "no stop",
+        pitSummary: car.pits.map((p) => {
+          const note = p.penaltyNote ? ` ${p.penaltyNote}` : "";
+          const sc = p.underSc ? " SC" : "";
+          return `${p.from[0].toUpperCase()}→${p.to[0].toUpperCase()} L${p.lap} ${p.duration.toFixed(2)}s${sc}${note}`;
+        }).join("  ") || "no stop",
         compound: car.compound,
       };
     });
@@ -1110,6 +1375,34 @@ function planStops(laps: number, start: CompoundId, rand: () => number): { lap: 
   return [{ lap, compound }];
 }
 
+function liveStop(car: SimCar, now: number): PitLive {
+  const plan = car.stop!;
+  const elapsed = Math.max(0, now - car.pitStarted);
+  const held = car.penaltyKind === "hold" && car.holdExtra > 0;
+  return {
+    elapsed,
+    stationary: plan.stationary + car.holdExtra,
+    jacksUp: plan.jacksUp,
+    jacksDown: plan.jacksDown,
+    releaseLight: plan.releaseLight + car.holdExtra,
+    wing: plan.wing,
+    wingDone: plan.wingDone,
+    wheels: plan.wheels,
+    underSc: plan.underSc,
+    penalty: car.penaltyKind,
+    penaltyNote: car.penaltyNote,
+    label: stopLabel(plan, elapsed, held),
+  };
+}
+
+function towerTag(car: SimCar, now: number): string {
+  if (car.phase === "pit-stop") return "";
+  if (car.stacking) return "STACK";
+  if (car.driveThrough) return "DT";
+  if (car.penaltyNote && now < car.penaltyUntil) return car.penaltyNote;
+  return "";
+}
+
 function blankPublic(
   id: number,
   team: TeamConfig,
@@ -1128,6 +1421,7 @@ function blankPublic(
     accent: team.accent,
     driver,
     number: String(teamIndex * 2 + driverIndex + 1),
+    teamIndex,
     player,
     position: id + 1,
     lap: 1,
@@ -1155,6 +1449,11 @@ function blankPublic(
     pitCompound: null,
     pitThisLap: false,
     pitCountdown: 0,
+    pitStack: false,
+    pitLive: null,
+    lastPit: null,
+    pitHint: "",
+    towerStatus: "",
     speedKph: 0,
     steer: 0,
     braking: false,

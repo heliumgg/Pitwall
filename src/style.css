@@ -141,7 +141,7 @@ td.dnf { color: var(--hot); }
 .lamp.on { background: var(--hot); box-shadow: 0 0 12px var(--hot); }
 .banner {
   position: absolute;
-  left: 12px;
+  right: 12px;
   bottom: 58px;
   display: none;
   padding: 6px 10px;
@@ -171,7 +171,48 @@ tbody tr { border-left: 3px solid var(--team, transparent); }
 tbody tr:nth-child(odd) { background: rgba(255, 255, 255, 0.02); }
 tbody tr.player { background: rgba(230, 255, 77, 0.06); }
 tbody tr.focus { outline: 1px solid var(--accent); outline-offset: -1px; }
-td.pit { color: var(--hot); letter-spacing: 0.08em; }
+td.pit { color: var(--hot); letter-spacing: 0.04em; font-variant-numeric: tabular-nums; }
+td.stack { color: var(--cyan); letter-spacing: 0.08em; }
+td.penalty { color: #f0c14a; letter-spacing: 0.06em; }
+.pit-hint { margin: 0; color: var(--accent); font-size: 11px; letter-spacing: 0.04em; min-height: 1.2em; }
+.pit-readout { margin: 0; color: var(--text); font-size: 11px; line-height: 1.45; min-height: 1.2em; }
+.pit-graphic {
+  position: absolute;
+  left: 12px;
+  bottom: 58px;
+  display: none;
+  gap: 12px;
+  align-items: center;
+  padding: 8px 12px;
+  background: rgba(8, 10, 14, 0.82);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  min-width: 280px;
+}
+.pit-graphic.show { display: flex; }
+.pit-clock { display: flex; flex-direction: column; min-width: 78px; }
+.pit-clock b {
+  font-family: "Barlow Condensed", sans-serif;
+  font-size: 40px;
+  line-height: 0.85;
+  letter-spacing: 0.02em;
+  color: var(--hot);
+}
+.pit-clock span, .pit-meta em { color: var(--muted); letter-spacing: 0.12em; font-style: normal; font-size: 10px; }
+.pit-meta { display: flex; flex-direction: column; gap: 2px; }
+.pit-meta strong { font-family: "Barlow Condensed", sans-serif; font-size: 18px; letter-spacing: 0.06em; }
+.pit-meta i {
+  display: inline-block;
+  margin-right: 6px;
+  color: #f0c14a;
+  letter-spacing: 0.08em;
+  font-style: normal;
+}
+.pit-graphic ol { display: flex; gap: 8px; list-style: none; margin: 0; padding: 0; }
+.pit-graphic li { display: flex; flex-direction: column; min-width: 42px; color: var(--muted); }
+.pit-graphic li b { color: var(--text); font-weight: 500; }
+.pit-graphic li.done b { color: var(--good); }
+.pit-graphic small { color: #f0c14a; font-size: 9px; letter-spacing: 0.04em; }
 .car-card { cursor: pointer; }
 .car-card.selected { outline: 1px solid var(--accent); }
 .car-body { padding: 6px 10px 8px; display: grid; gap: 5px; }

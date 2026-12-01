@@ -3,6 +3,7 @@ import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import type { CameraMode, CarPublic, LightState } from "../types.ts";
 import type { Track, TvCamera } from "../track/circuit.ts";
 import { createCarVisual, type CarVisual } from "./carMesh.ts";
+import { PitCrews } from "./pitCrew.ts";
 import { buildTrackVisual, type TrackVisual } from "./trackMesh.ts";
 
 const SKY_VERT = /* glsl */ `
@@ -37,6 +38,7 @@ export interface RaceFx {
   debris: { id: number; x: number; y: number; z: number; qx: number; qy: number; qz: number; qw: number; color: string }[];
   sc: { x: number; y: number; z: number; yaw: number; visible: boolean };
   incident: { x: number; y: number; z: number } | null;
+  pitCam: { x: number; y: number; z: number; lookX: number; lookY: number; lookZ: number } | null;
 }
 
 export class WorldView {
@@ -64,6 +66,7 @@ export class WorldView {
   private readonly debrisMeshes = new Map<number, THREE.Mesh>();
   private readonly debrisGroup = new THREE.Group();
   private readonly scMesh: THREE.Group;
+  private readonly crews: PitCrews;
   label = "CHASE";
 
   constructor(container: HTMLElement, track: Track) {
@@ -130,7 +133,8 @@ export class WorldView {
     this.scene.add(this.trackVisual.group, this.debrisGroup);
     this.scMesh = safetyCarMesh();
     this.scMesh.visible = false;
-    this.scene.add(this.scMesh);
+    this.crews = new PitCrews(track);
+    this.scene.add(this.scMesh, this.crews.group);
     const sparkGeo = new THREE.SphereGeometry(0.28, 8, 6);
     const sparkMat = new THREE.MeshBasicMaterial({ color: 0xffc46b });
     for (let i = 0; i < 24; i++) {
@@ -176,12 +180,27 @@ export class WorldView {
       const visual = this.cars.get(car.id);
       if (!visual) continue;
       const p = car.pose;
-      visual.group.position.set(p.x, p.y, p.z);
+      const live = car.phase === "pit-stop" ? car.pitLive : null;
+      const jacked = Boolean(live && live.elapsed >= live.jacksUp && live.elapsed < live.jacksDown);
+      visual.group.position.set(p.x, p.y + (jacked ? 0.1 : 0), p.z);
       visual.group.quaternion.set(p.qx, p.qy, p.qz, p.qw);
       const steerAngle = car.steer * 0.38;
       for (const wheel of visual.wheels) {
-        if (wheel.pivot.userData.steer) wheel.pivot.rotation.y = steerAngle;
+        if (wheel.pivot.userData.steer) wheel.pivot.rotation.y = live ? 0 : steerAngle;
         wheel.spin.rotation.x = car.wheelSpin;
+        const baseX = wheel.pivot.userData.baseX as number;
+        const baseY = wheel.pivot.userData.baseY as number;
+        let x = baseX;
+        let y = baseY - (car.punctures[wheel.corner] ? 0.07 : 0);
+        if (live) {
+          const corner = live.wheels[wheel.corner];
+          if (corner && live.elapsed >= corner.off && live.elapsed < corner.on) {
+            x = baseX + Math.sign(baseX || 1) * 0.32;
+            y = baseY + 0.22;
+          }
+        }
+        wheel.pivot.position.x = x;
+        wheel.pivot.position.y = y;
       }
       visual.brake.emissiveIntensity = car.braking ? 2.4 : 0.18;
       const wing = car.damage.frontWing;
@@ -193,10 +212,9 @@ export class WorldView {
       if (plateR) plateR.visible = wing > 0.5;
       visual.rearWing.visible = car.damage.rearWing >= 0.18;
       visual.rearWing.rotation.x = (1 - car.damage.rearWing) * -0.4;
-      visual.wheels.forEach((wheel, index) => {
-        const base = wheel.pivot.userData.baseY as number;
-        wheel.pivot.position.y = base - (car.punctures[index] ? 0.07 : 0);
-      });
+      if (live?.wing && live.elapsed > live.jacksUp + 0.25 && live.elapsed < live.wingDone - 0.35) {
+        visual.frontWing.visible = false;
+      }
       const mine = car.player;
       const focused = car.id === focusId;
       const mat = visual.ring.material as THREE.MeshBasicMaterial;
@@ -206,6 +224,7 @@ export class WorldView {
     }
     this.updateLights(lights);
     if (fx) this.syncFx(fx);
+    this.crews.update(cars);
     this.updateCamera(cars, focusId, realDt, fx ?? null);
     this.renderer.render(this.scene, this.camera);
   }
@@ -280,6 +299,7 @@ export class WorldView {
       "tv-sweeper": "T-CAM SWEEP",
       overhead: "OVERHEAD",
       incident: "T-CAM INCIDENT",
+      "pit-box": "PIT BOX",
       auto: "AUTO",
     };
     this.label = this.mode === "auto" ? `AUTO · ${labels[mode]}` : labels[mode] ?? "CHASE";
@@ -296,6 +316,13 @@ export class WorldView {
       this.desired.set(incident.x + 11, incident.y + 6, incident.z + 8);
       this.look.set(incident.x, incident.y + 0.6, incident.z);
       this.snap = true;
+      this.glide(realDt);
+      return;
+    }
+    if (mode === "pit-box" && fx?.pitCam) {
+      const cam = fx.pitCam;
+      this.desired.set(cam.x, cam.y, cam.z);
+      this.look.set(cam.lookX, cam.lookY, cam.lookZ);
       this.glide(realDt);
       return;
     }

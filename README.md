@@ -39,4 +39,4 @@ Most laps are clean. A car beached once, with the tub still intact, is pointed a
 
 ## Next
 
-The pit stop is still one timer. The natural follow-on is a short crew timeline (jack, gun, wheel off, wheel on) with one failure, a slow gun, now that a front wing replacement already adds time. A post pass (bloom on sparks and brake lights) would make the impacts read more clearly. Endurance and GT stay data until that stop is worth watching.
+The stop is a crew timeline in the garage: marks, jacks, four guns, an optional front wing, then the light. A slow gun or a cross-threaded nut holds that corner. An unsafe release into the fast lane is a time penalty or a drive-through, and it shows on the tower. Stack both cars and the second one waits. A safety car is a cheap stop, and the other teams take it. The natural follow-on is a post pass so the cars and the crew read more clearly at race speed. Endurance and GT stay data.

@@ -23,7 +23,44 @@ export type CameraMode =
   | "tv-sweeper"
   | "overhead"
   | "incident"
+  | "pit-box"
   | "auto";
+
+export type WheelFault = "none" | "slow-gun" | "cross-thread";
+
+/** One corner of a pit stop, times in seconds from the car hitting the marks. */
+export interface WheelStop {
+  fault: WheelFault;
+  gunOn: number;
+  off: number;
+  on: number;
+  done: number;
+}
+
+/** Live stop the renderer and the pitwall both read. Null when the car is not in the box. */
+export interface PitLive {
+  elapsed: number;
+  stationary: number;
+  jacksUp: number;
+  jacksDown: number;
+  releaseLight: number;
+  wing: boolean;
+  wingDone: number;
+  wheels: [WheelStop, WheelStop, WheelStop, WheelStop];
+  underSc: boolean;
+  penalty: "none" | "hold" | "drive-through";
+  penaltyNote: string;
+  label: string;
+}
+
+export interface PitReport {
+  stationary: number;
+  wheels: [number, number, number, number];
+  faults: [WheelFault, WheelFault, WheelFault, WheelFault];
+  wing: boolean;
+  underSc: boolean;
+  penaltyNote: string;
+}
 
 export interface PerformanceModifiers {
   grip: number;
@@ -74,6 +111,7 @@ export interface CarPublic {
   accent: string;
   driver: string;
   number: string;
+  teamIndex: number;
   player: boolean;
   position: number;
   lap: number;
@@ -102,6 +140,13 @@ export interface CarPublic {
   pitCompound: CompoundId | null;
   pitThisLap: boolean;
   pitCountdown: number;
+  /** True while this car is waiting behind a teammate who is already in the box. */
+  pitStack: boolean;
+  pitLive: PitLive | null;
+  lastPit: PitReport | null;
+  pitHint: string;
+  /** Short tower tag: a running stop, STACK, DT, or a time penalty. Empty when nothing is owed. */
+  towerStatus: string;
   speedKph: number;
   steer: number;
   braking: boolean;

@@ -163,6 +163,7 @@ export function createCarVisual(livery: Livery, rideHeight: number): CarVisual {
     spin.add(tire, rimMesh);
     pivot.add(spin);
     pivot.userData.steer = spec.steer;
+    pivot.userData.baseX = spec.x;
     pivot.userData.baseY = pivot.position.y;
     group.add(pivot);
     wheels.push({ pivot, spin, corner: wheels.length });
