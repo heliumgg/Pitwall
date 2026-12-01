@@ -3,6 +3,7 @@ import { getSeries } from "./config/series.ts";
 import { WorldView, type RaceFx } from "./render/worldView.ts";
 import { RaceSession } from "./sim/race.ts";
 import { buildCircuit, type Track } from "./track/circuit.ts";
+import { isGraphicsQuality, type GraphicsQuality } from "./render/quality.ts";
 import type { CameraMode, StartOptions } from "./types.ts";
 import { PitwallUI } from "./ui/pitwall.ts";
 
@@ -25,6 +26,8 @@ export class Game {
   private crashPending = false;
   private pitDemo = false;
   private pitPauseAt = -1;
+  private shot: "track" | "car" | "pit" | null = null;
+  private shotHeld = false;
   private incidentLatched = false;
   private pitAuto = false;
   private pitUserOverride = false;
@@ -86,11 +89,17 @@ export class Game {
       const pauseAt = Number(params.get("pitpause"));
       this.pitPauseAt = Number.isFinite(pauseAt) && params.has("pitpause") ? pauseAt : -1;
       const team = params.get("team") ?? "vale";
+      const gfx = params.get("gfx");
+      if (isGraphicsQuality(gfx)) this.ui.graphics = gfx;
+      const shot = params.get("shot");
+      if (shot === "track" || shot === "car" || shot === "pit") this.shot = shot;
+      if (shot === "pit") this.pitDemo = true;
       this.start({
         seriesId: "open-wheel",
         teamId: team,
         laps: Number.isFinite(laps) ? laps : 6,
         compounds: ["soft", "medium"],
+        quality: this.ui.graphics,
       });
     }
   }
@@ -108,19 +117,31 @@ export class Game {
     this.lastLit = 0;
     this.lightsOutHeard = false;
     this.ensureAudio();
+    const quality: GraphicsQuality = options.quality ?? this.ui.graphics;
     if (!this.view) {
       try {
-        this.view = new WorldView(this.ui.stage, this.track);
+        this.view = new WorldView(this.ui.stage, this.track, quality);
       } catch (error) {
         console.error(error);
         this.ui.stage.textContent = "This browser couldn't start the 3D view.";
         return;
       }
+    } else {
+      this.view.setQuality(quality);
     }
+    this.shotHeld = false;
     this.view.mountCars(this.session.cars, this.session.cls.rideHeight);
     this.view.setMode(this.camera);
     this.pitAuto = false;
     this.pitUserOverride = false;
+    if (this.shot === "track") {
+      this.camera = "tv-hairpin";
+      this.view.setMode("tv-hairpin");
+    } else if (this.shot === "car") {
+      this.camera = "chase";
+      this.view.setMode("chase");
+      this.view.frameClose();
+    }
     if (this.pitDemo) {
       const id = this.session.playerIds[0] ?? 0;
       this.session.debugOpenPit(id, "medium", { commit: true });
@@ -184,6 +205,14 @@ export class Game {
         if (this.pitPauseAt >= 0 && !this.paused) {
           const watched = session.cars.find((car) => car.player && car.phase === "pit-stop" && car.pitLive);
           if (watched && watched.pitLive && watched.pitLive.elapsed >= this.pitPauseAt) this.paused = true;
+        }
+        if (!this.shotHeld && this.shot === "track" && session.phase === "green" && session.raceTime > 5) {
+          this.paused = true;
+          this.shotHeld = true;
+        }
+        if (!this.shotHeld && this.shot === "car" && session.phase === "green" && session.cars.some((car) => car.speedKph > 110)) {
+          this.paused = true;
+          this.shotHeld = true;
         }
         if (this.crashPending && session.phase === "green" && session.raceTime > 6) {
           const candidate = session.cars.find((car) => car.player && car.speedKph > 100);

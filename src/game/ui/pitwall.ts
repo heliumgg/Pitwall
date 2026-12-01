@@ -2,6 +2,7 @@ import { compoundById, getSeries, SERIES, type SeriesConfig, type TeamConfig } f
 import { formatClock, formatGap, formatLap } from "../math.ts";
 import type { RaceSession } from "../sim/race.ts";
 import type { Track } from "../track/circuit.ts";
+import type { GraphicsQuality } from "../render/quality.ts";
 import type { CameraMode, CarPublic, CompoundId, RaceResult, StartOptions, WheelFault } from "../types.ts";
 
 export interface PitwallHandlers {
@@ -51,6 +52,7 @@ export class PitwallUI {
   private teamId = "vale";
   private seriesId: SeriesConfig["id"] = "open-wheel";
   private laps = 10;
+  graphics: GraphicsQuality = "medium";
   private compounds: [CompoundId, CompoundId] = ["soft", "medium"];
   private strategyId = -1;
   focusId = -1;
@@ -147,6 +149,7 @@ export class PitwallUI {
         teamId: this.teamId,
         laps: this.laps,
         compounds: [this.compounds[0], this.compounds[1]],
+        quality: this.graphics,
       });
     });
   }
@@ -365,7 +368,18 @@ export class PitwallUI {
       });
       laps.appendChild(button);
     }
-    card.append(laps, el("h2", undefined, "Starting compound"));
+    card.append(laps, el("h2", undefined, "Graphics"));
+    const graphics = el("div", "segment");
+    for (const level of ["low", "medium", "high"] as const) {
+      const button = el("button", level === this.graphics ? "selected" : "", level) as HTMLButtonElement;
+      button.type = "button";
+      button.addEventListener("click", () => {
+        this.graphics = level;
+        this.renderMenu();
+      });
+      graphics.appendChild(button);
+    }
+    card.append(graphics, el("h2", undefined, "Starting compound"));
     const team = series.teams.find((entry) => entry.id === this.teamId) ?? series.teams[0];
     this.fillCompounds(this.driverA, team, 0);
     this.fillCompounds(this.driverB, team, 1);

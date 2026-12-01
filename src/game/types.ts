@@ -193,4 +193,5 @@ export interface StartOptions {
   laps: number;
   compounds: [CompoundId, CompoundId];
   seed?: number;
+  quality?: "low" | "medium" | "high";
 }

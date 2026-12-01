@@ -2,6 +2,8 @@
 
 Pitwall is drawn in code. There are no third-party models, textures, audio files, or images.
 
+The reflection sky is a procedural equirectangular map generated at startup. Asphalt, gravel, grass, the crowd cards, and the catch-fence grid are canvas maps drawn in the renderer. No downloaded HDRI or texture file is shipped.
+
 ## Fonts
 
 | Font | License | Source |

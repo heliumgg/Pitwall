@@ -12,6 +12,8 @@ export interface CarVisual {
   group: THREE.Group;
   wheels: { pivot: THREE.Group; spin: THREE.Group; corner: number }[];
   brake: THREE.MeshStandardMaterial;
+  rain: THREE.MeshStandardMaterial;
+  sidewall: THREE.MeshStandardMaterial;
   ring: THREE.Mesh;
   frontWing: THREE.Group;
   rearWing: THREE.Group;
@@ -53,8 +55,8 @@ export function createCarVisual(livery: Livery, rideHeight: number): CarVisual {
     metalness: 0.55,
     roughness: 0.28,
     clearcoat: 1,
-    clearcoatRoughness: 0.12,
-    envMapIntensity: 0.85,
+    clearcoatRoughness: 0.08,
+    envMapIntensity: 1.15,
   });
   const accent = new THREE.MeshStandardMaterial({
     color: livery.accent,
@@ -84,33 +86,56 @@ export function createCarVisual(livery: Livery, rideHeight: number): CarVisual {
     return mesh;
   };
 
-  add("floor", box(1.15, 0.06, 3.5), shared.carbon, 0, -0.16, 0.05);
-  add("chassis", box(0.62, 0.36, 1.45), paint, 0, 0.02, 0.2);
-  add("nose", box(0.36, 0.2, 1.15), paint, 0, -0.02, 1.55);
-  add("engineCover", box(0.5, 0.26, 0.95), paint, 0, 0.16, -0.55);
-  add("sidepod-l", box(0.38, 0.22, 1.25), shared.carbon, -0.52, -0.02, 0.05);
-  add("sidepod-r", box(0.38, 0.22, 1.25), shared.carbon, 0.52, -0.02, 0.05);
-  add("cockpit", box(0.42, 0.12, 0.55), shared.dark, 0, 0.2, 0.32);
-  add("stripe", box(0.08, 0.04, 1.7), accent, 0, 0.22, -0.15);
+  add("floor", box(1.15, 0.05, 3.6), shared.carbon, 0, -0.18, 0.05);
+  add("chassis", box(0.58, 0.32, 1.35), paint, 0, 0.02, 0.15);
+  add("nose", box(0.28, 0.16, 1.25), paint, 0, -0.04, 1.62);
+  add("nose-tip", box(0.16, 0.1, 0.45), paint, 0, -0.06, 2.28);
+  add("engineCover", box(0.46, 0.28, 1.05), paint, 0, 0.18, -0.55);
+  add("sidepod-l", box(0.42, 0.22, 1.35), paint, -0.55, -0.02, 0.02);
+  add("sidepod-r", box(0.42, 0.22, 1.35), paint, 0.55, -0.02, 0.02);
+  add("inlet-l", box(0.22, 0.12, 0.28), shared.dark, -0.62, 0.02, 0.62);
+  add("inlet-r", box(0.22, 0.12, 0.28), shared.dark, 0.62, 0.02, 0.62);
+  add("cockpit", box(0.4, 0.1, 0.62), shared.dark, 0, 0.2, 0.28);
+  add("stripe", box(0.1, 0.035, 2.4), accent, 0, 0.2, -0.15);
+  add("barge-l", box(0.04, 0.22, 0.55), shared.carbon, -0.42, -0.02, 1.15);
+  add("barge-r", box(0.04, 0.22, 0.55), shared.carbon, 0.42, -0.02, 1.15);
+  for (const side of [-1, 1]) {
+    const board = numberPlane(livery);
+    board.position.set(side * 0.78, 0.08, 0.15);
+    board.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
+    group.add(board);
+  }
 
   const front = new THREE.Group();
   front.name = "frontWing";
-  front.add(part(box(1.9, 0.035, 0.42), shared.carbon, 0, -0.12, 2.15));
-  front.add(part(box(1.7, 0.025, 0.22), accent, 0, -0.08, 2.02));
-  const plateL = part(box(0.05, 0.28, 0.46), paint, -0.95, -0.02, 2.12);
+  front.add(part(box(1.92, 0.03, 0.46), shared.carbon, 0, -0.14, 2.2));
+  front.add(part(box(1.7, 0.02, 0.22), accent, 0, -0.08, 2.05));
+  front.add(part(box(1.45, 0.018, 0.16), shared.carbon, 0, -0.02, 1.92));
+  const plateL = part(box(0.045, 0.32, 0.5), paint, -0.96, -0.02, 2.14);
   plateL.name = "endplate-l";
-  const plateR = part(box(0.05, 0.28, 0.46), paint, 0.95, -0.02, 2.12);
+  const plateR = part(box(0.045, 0.32, 0.5), paint, 0.96, -0.02, 2.14);
   plateR.name = "endplate-r";
   front.add(plateL, plateR);
   group.add(front);
 
   const rear = new THREE.Group();
   rear.name = "rearWing";
-  rear.add(part(box(1.15, 0.04, 0.38), shared.carbon, 0, 0.42, -2.05));
-  rear.add(part(box(1.05, 0.03, 0.28), accent, 0, 0.5, -1.92));
-  rear.add(part(box(0.04, 0.55, 0.4), paint, -0.58, 0.22, -2.02));
-  rear.add(part(box(0.04, 0.55, 0.4), paint, 0.58, 0.22, -2.02));
+  rear.add(part(box(1.2, 0.035, 0.42), shared.carbon, 0, 0.46, -2.08));
+  rear.add(part(box(1.05, 0.025, 0.28), accent, 0, 0.54, -1.92));
+  rear.add(part(box(0.04, 0.62, 0.42), paint, -0.58, 0.22, -2.02));
+  rear.add(part(box(0.04, 0.62, 0.42), paint, 0.58, 0.22, -2.02));
+  rear.add(part(box(0.7, 0.08, 0.35), shared.carbon, 0, -0.12, -1.85));
   group.add(rear);
+
+  const rainMat = new THREE.MeshStandardMaterial({
+    color: 0xff2030,
+    emissive: 0xff2030,
+    emissiveIntensity: 4.5,
+    roughness: 0.35,
+  });
+  const rain = new THREE.Mesh(box(0.22, 0.08, 0.05), rainMat);
+  rain.position.set(0, 0.28, -2.22);
+  group.add(rain);
 
   const halo = new THREE.Mesh(new THREE.TorusGeometry(0.34, 0.028, 8, 18, Math.PI), shared.metal);
   halo.name = "halo";
@@ -144,6 +169,13 @@ export function createCarVisual(livery: Livery, rideHeight: number): CarVisual {
     }
   }
 
+  const sidewall = new THREE.MeshStandardMaterial({ color: 0xff3b30, roughness: 0.42, metalness: 0.08 });
+  const brakeMat = new THREE.MeshStandardMaterial({
+    color: 0x2a0a08,
+    emissive: 0xff3a1c,
+    emissiveIntensity: 0.15,
+    roughness: 0.35,
+  });
   const wheels: CarVisual["wheels"] = [];
   const layout = [
     { x: -0.86, z: 1.72, steer: true },
@@ -158,9 +190,21 @@ export function createCarVisual(livery: Livery, rideHeight: number): CarVisual {
     const tire = new THREE.Mesh(geos.tire, shared.rubber);
     tire.rotation.z = Math.PI / 2;
     tire.castShadow = true;
-    const rimMesh = new THREE.Mesh(geos.rim, rim);
-    rimMesh.rotation.z = Math.PI / 2;
-    spin.add(tire, rimMesh);
+    const band = new THREE.Mesh(new THREE.TorusGeometry(0.33, 0.038, 6, 16), sidewall);
+    band.rotation.y = Math.PI / 2;
+    const lipGeo = new THREE.CylinderGeometry(0.2, 0.2, 0.08, 14);
+    lipGeo.rotateZ(Math.PI / 2);
+    const rimMesh = new THREE.Mesh(lipGeo, rim);
+    const discGeo = new THREE.CylinderGeometry(0.15, 0.15, 0.05, 12);
+    discGeo.rotateZ(Math.PI / 2);
+    const disc = new THREE.Mesh(discGeo, brakeMat);
+    for (let spoke = 0; spoke < 5; spoke++) {
+      const blade = new THREE.Mesh(box(0.035, 0.24, 0.04), rim);
+      blade.rotation.x = (spoke / 5) * Math.PI;
+      blade.castShadow = false;
+      spin.add(blade);
+    }
+    spin.add(tire, band, rimMesh, disc);
     pivot.add(spin);
     pivot.userData.steer = spec.steer;
     pivot.userData.baseX = spec.x;
@@ -168,18 +212,6 @@ export function createCarVisual(livery: Livery, rideHeight: number): CarVisual {
     group.add(pivot);
     wheels.push({ pivot, spin, corner: wheels.length });
   }
-
-  const brakeMat = new THREE.MeshStandardMaterial({
-    color: 0x3a0a08,
-    emissive: 0xff2a1c,
-    emissiveIntensity: 0.15,
-    roughness: 0.4,
-  });
-  const brakeL = new THREE.Mesh(box(0.16, 0.08, 0.08), brakeMat);
-  brakeL.position.set(-0.28, 0.12, -2.15);
-  const brakeR = new THREE.Mesh(box(0.16, 0.08, 0.08), brakeMat);
-  brakeR.position.set(0.28, 0.12, -2.15);
-  group.add(brakeL, brakeR);
 
   const ring = new THREE.Mesh(
     new THREE.TorusGeometry(1.55, 0.035, 6, 28),
@@ -189,7 +221,7 @@ export function createCarVisual(livery: Livery, rideHeight: number): CarVisual {
   ring.position.y = -rideHeight + 0.08;
   group.add(ring);
 
-  return { group, wheels, brake: brakeMat, ring, frontWing: front, rearWing: rear };
+  return { group, wheels, brake: brakeMat, rain: rainMat, sidewall, ring, frontWing: front, rearWing: rear };
 }
 
 function box(w: number, h: number, d: number): THREE.BoxGeometry {

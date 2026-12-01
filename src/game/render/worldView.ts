@@ -1,10 +1,49 @@
 import * as THREE from "three";
-import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
-import type { CameraMode, CarPublic, LightState } from "../types.ts";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { FXAAPass } from "three/addons/postprocessing/FXAAPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { SMAAPass } from "three/addons/postprocessing/SMAAPass.js";
+import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import type { CameraMode, CarPublic, CompoundId, LightState } from "../types.ts";
 import type { Track, TvCamera } from "../track/circuit.ts";
 import { createCarVisual, type CarVisual } from "./carMesh.ts";
 import { PitCrews } from "./pitCrew.ts";
+import { QUALITY, type GraphicsQuality } from "./quality.ts";
+import { proceduralEnvironment } from "./skyEnv.ts";
 import { buildTrackVisual, type TrackVisual } from "./trackMesh.ts";
+
+const COMPOUND_COLOR: Record<CompoundId, string> = {
+  soft: "#ff3b30",
+  medium: "#ffd23a",
+  hard: "#f3f4f6",
+  intermediate: "#3dbe5a",
+  wet: "#3aa0ff",
+};
+
+const GRADE_SHADER = {
+  uniforms: { tDiffuse: { value: null } },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    varying vec2 vUv;
+    void main() {
+      vec3 col = texture2D(tDiffuse, vUv).rgb;
+      col = pow(max(col, 0.0), vec3(0.96));
+      col = mix(col, col * vec3(1.04, 1.0, 0.94), 0.28);
+      float vig = smoothstep(0.45, 1.05, length(vUv - 0.5));
+      col = mix(col, col * 0.62, vig * 0.42);
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `,
+};
 
 const SKY_VERT = /* glsl */ `
   varying vec3 vWorld;
@@ -29,6 +68,9 @@ const SKY_FRAG = /* glsl */ `
     float glow = pow(max(dot(dir, normalize(sunDirection)), 0.0), 6.0);
     col += vec3(1.0, 0.93, 0.82) * sun * 1.6;
     col += vec3(1.0, 0.72, 0.42) * glow * 0.28;
+    float cloud = sin(dir.x * 5.5 + dir.z * 3.2) * sin(dir.z * 4.4 - dir.x * 1.7);
+    cloud = smoothstep(0.25, 0.75, cloud) * smoothstep(0.12, 0.4, dir.y);
+    col = mix(col, vec3(0.96, 0.94, 0.9), cloud * 0.4);
     gl_FragColor = vec4(col, 1.0);
   }
 `;
@@ -67,11 +109,19 @@ export class WorldView {
   private readonly debrisGroup = new THREE.Group();
   private readonly scMesh: THREE.Group;
   private readonly crews: PitCrews;
+  private readonly sun = new THREE.Vector3(-0.55, 0.62, 0.38).normalize();
+  private readonly sunLight: THREE.DirectionalLight;
+  private composer: EffectComposer | null = null;
+  private quality: GraphicsQuality;
+  private pixelCap = 1.25;
   label = "CHASE";
 
-  constructor(container: HTMLElement, track: Track) {
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.6));
+  constructor(container: HTMLElement, track: Track, quality: GraphicsQuality = "medium") {
+    this.quality = quality;
+    const settings = QUALITY[quality];
+    this.pixelCap = settings.pixelRatio;
+    this.renderer = new THREE.WebGLRenderer({ antialias: settings.aa === "none", powerPreference: "high-performance" });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.pixelCap));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
@@ -83,13 +133,12 @@ export class WorldView {
     this.scene.background = new THREE.Color(0xc5d0d8);
     this.scene.fog = new THREE.Fog(0xc5d0d8, 240, 1200);
 
-    const sun = new THREE.Vector3(-0.55, 0.62, 0.38).normalize();
     const skyGeo = new THREE.SphereGeometry(1800, 24, 16);
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
       uniforms: {
-        sunDirection: { value: sun },
+        sunDirection: { value: this.sun },
         zenithColor: { value: new THREE.Color(0x6d93c4) },
         horizonColor: { value: new THREE.Color(0xe4c7a4) },
       },
@@ -103,32 +152,25 @@ export class WorldView {
 
     const hemi = new THREE.HemisphereLight(0xc5d7ee, 0x3d4636, 0.55);
     this.scene.add(hemi);
-    const sunLight = new THREE.DirectionalLight(0xfff1dd, 3.4);
+    this.sunLight = new THREE.DirectionalLight(0xfff1dd, 3.1);
     const cx = (b.minX + b.maxX) / 2;
     const cz = (b.minZ + b.maxZ) / 2;
-    sunLight.position.set(cx, 0, cz).addScaledVector(sun, 320);
-    sunLight.target.position.set(cx, 0, cz);
-    sunLight.castShadow = true;
-    const span = Math.max(b.maxX - b.minX, b.maxZ - b.minZ) * 0.72;
-    sunLight.shadow.camera.left = -span;
-    sunLight.shadow.camera.right = span;
-    sunLight.shadow.camera.top = span;
-    sunLight.shadow.camera.bottom = -span;
-    sunLight.shadow.camera.near = 20;
-    sunLight.shadow.camera.far = 700;
-    sunLight.shadow.mapSize.set(2048, 2048);
-    sunLight.shadow.bias = -0.00025;
-    sunLight.shadow.normalBias = 0.04;
-    this.scene.add(sunLight, sunLight.target);
+    this.sunLight.position.set(cx, 0, cz).addScaledVector(this.sun, 80);
+    this.sunLight.target.position.set(cx, 0, cz);
+    this.sunLight.castShadow = true;
+    this.sunLight.shadow.mapSize.set(settings.shadowMap, settings.shadowMap);
+    this.sunLight.shadow.bias = -0.00035;
+    this.sunLight.shadow.normalBias = 0.035;
+    this.applyShadowExtent(settings.shadowExtent);
+    this.scene.add(this.sunLight, this.sunLight.target);
     const fill = new THREE.DirectionalLight(0x9eb4d0, 0.35);
-    fill.position.set(cx, 40, cz).addScaledVector(sun.clone().multiplyScalar(-1), 80);
+    fill.position.set(cx, 40, cz).addScaledVector(this.sun.clone().multiplyScalar(-1), 80);
     this.scene.add(fill);
 
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.05).texture;
-    pmrem.dispose();
+    this.scene.environment = proceduralEnvironment(this.renderer);
+    this.scene.environmentIntensity = 0.9;
 
-    this.trackVisual = buildTrackVisual(track);
+    this.trackVisual = buildTrackVisual(track, quality);
     this.tv = track.cameras;
     this.scene.add(this.trackVisual.group, this.debrisGroup);
     this.scMesh = safetyCarMesh();
@@ -144,8 +186,33 @@ export class WorldView {
       this.scene.add(spark);
     }
 
+    this.buildComposer();
     this.bindPointer(this.renderer.domElement);
     this.resize(container.clientWidth, container.clientHeight);
+  }
+
+  setQuality(quality: GraphicsQuality): void {
+    if (quality === this.quality) return;
+    this.quality = quality;
+    const settings = QUALITY[quality];
+    this.pixelCap = settings.pixelRatio;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.pixelCap));
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.sunLight.shadow.mapSize.set(settings.shadowMap, settings.shadowMap);
+    this.sunLight.shadow.map?.dispose();
+    this.sunLight.shadow.map = null;
+    this.applyShadowExtent(settings.shadowExtent);
+    this.trackVisual.setDetail(quality);
+    this.buildComposer();
+    const canvas = this.renderer.domElement;
+    this.resize(canvas.clientWidth, canvas.clientHeight);
+  }
+
+  /** Tighter chase framing for a car close-up. */
+  frameClose(): void {
+    this.distance = 8;
+    this.orbitPitch = 0.06;
+    this.snap = true;
   }
 
   mountCars(cars: CarPublic[], rideHeight: number): void {
@@ -171,7 +238,11 @@ export class WorldView {
     if (width < 2 || height < 2) return;
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
+    const ratio = Math.min(window.devicePixelRatio || 1, this.pixelCap);
+    this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(width, height, false);
+    this.composer?.setPixelRatio(ratio);
+    this.composer?.setSize(width, height);
   }
 
   render(cars: CarPublic[], lights: LightState, focusId: number, realDt: number, fx?: RaceFx): void {
@@ -202,7 +273,9 @@ export class WorldView {
         wheel.pivot.position.x = x;
         wheel.pivot.position.y = y;
       }
-      visual.brake.emissiveIntensity = car.braking ? 2.4 : 0.18;
+      visual.brake.emissiveIntensity = car.braking ? 3.2 : 0.08;
+      visual.rain.emissiveIntensity = car.braking ? 3.4 : 1.5;
+      visual.sidewall.color.set(COMPOUND_COLOR[car.compound]);
       const wing = car.damage.frontWing;
       visual.frontWing.visible = wing >= 0.18 && !car.retired;
       visual.frontWing.rotation.x = (1 - wing) * 0.55;
@@ -226,7 +299,9 @@ export class WorldView {
     if (fx) this.syncFx(fx);
     this.crews.update(cars);
     this.updateCamera(cars, focusId, realDt, fx ?? null);
-    this.renderer.render(this.scene, this.camera);
+    this.followShadow();
+    if (this.composer) this.composer.render();
+    else this.renderer.render(this.scene, this.camera);
   }
 
   dispose(): void {
@@ -367,6 +442,39 @@ export class WorldView {
     this.lookSmoothed.lerp(this.look, k);
     this.camera.lookAt(this.lookSmoothed);
     this.snap = false;
+  }
+
+  private applyShadowExtent(extent: number): void {
+    const cam = this.sunLight.shadow.camera;
+    cam.left = -extent;
+    cam.right = extent;
+    cam.top = extent;
+    cam.bottom = -extent;
+    cam.near = 8;
+    cam.far = extent * 3.2;
+    cam.updateProjectionMatrix();
+  }
+
+  private followShadow(): void {
+    const target = this.lookSmoothed;
+    this.sunLight.target.position.set(target.x, 0, target.z);
+    this.sunLight.position.copy(this.sunLight.target.position).addScaledVector(this.sun, 70);
+    this.sunLight.target.updateMatrixWorld();
+  }
+
+  private buildComposer(): void {
+    const settings = QUALITY[this.quality];
+    const composer = new EffectComposer(this.renderer);
+    composer.addPass(new RenderPass(this.scene, this.camera));
+    if (settings.bloom) {
+      const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.38, 0.55, 1.85);
+      composer.addPass(bloom);
+    }
+    if (settings.aa === "smaa") composer.addPass(new SMAAPass());
+    composer.addPass(new OutputPass());
+    composer.addPass(new ShaderPass(GRADE_SHADER));
+    if (settings.aa === "fxaa") composer.addPass(new FXAAPass());
+    this.composer = composer;
   }
 
   private bindPointer(canvas: HTMLCanvasElement): void {

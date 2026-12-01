@@ -219,27 +219,43 @@ function makeMember(color: string, role: Role): Member {
   const suitMat = () => new THREE.MeshStandardMaterial({ color, roughness: 0.62 });
   const dark = new THREE.MeshStandardMaterial({ color: 0x1c2128, roughness: 0.7 });
   const skin = new THREE.MeshStandardMaterial({ color: 0xc9956b, roughness: 0.55 });
-  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.46, 0.2), suitMat());
-  torso.position.y = 1.05;
+  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.42, 0.18), suitMat());
+  torso.position.y = 1.16;
   torso.castShadow = true;
   torso.name = "suit";
-  const head = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.2), skin);
-  head.position.y = 1.42;
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.44, 0.19), dark);
+  stripe.position.y = 1.16;
+  const hips = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.16, 0.16), suitMat());
+  hips.position.y = 0.86;
+  hips.name = "suit";
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.1, 10, 8), skin);
+  head.position.y = 1.5;
   head.castShadow = true;
-  const helmet = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.12, 0.24), suitMat());
+  const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.125, 12, 10), suitMat());
   helmet.position.y = 1.54;
+  helmet.scale.set(1, 0.82, 1.05);
   helmet.name = "helmet";
-  const legGeo = new THREE.BoxGeometry(0.1, 0.48, 0.12);
+  const visor = new THREE.Mesh(
+    new THREE.BoxGeometry(0.16, 0.05, 0.04),
+    new THREE.MeshStandardMaterial({ color: 0x9fd7ea, roughness: 0.15, metalness: 0.6, emissive: 0x123040, emissiveIntensity: 0.3 }),
+  );
+  visor.position.set(0, 1.52, 0.1);
+  const legGeo = new THREE.BoxGeometry(0.1, 0.52, 0.11);
   const legL = new THREE.Mesh(legGeo, dark);
   const legR = new THREE.Mesh(legGeo, dark);
-  legL.position.set(-0.09, 0.24, 0);
-  legR.position.set(0.09, 0.24, 0);
-  const armGeo = new THREE.BoxGeometry(0.09, 0.4, 0.1);
-  armGeo.translate(0, -0.2, 0);
+  legL.position.set(-0.08, 0.46, 0);
+  legR.position.set(0.08, 0.46, 0);
+  const boot = new THREE.BoxGeometry(0.11, 0.08, 0.2);
+  const bootL = new THREE.Mesh(boot, dark);
+  const bootR = new THREE.Mesh(boot, dark);
+  bootL.position.set(-0.08, 0.04, 0.03);
+  bootR.position.set(0.08, 0.04, 0.03);
+  const armGeo = new THREE.BoxGeometry(0.08, 0.42, 0.09);
+  armGeo.translate(0, -0.21, 0);
   const armL = new THREE.Mesh(armGeo, suitMat());
   const armR = new THREE.Mesh(armGeo, suitMat());
-  armL.position.set(-0.24, 1.22, 0);
-  armR.position.set(0.24, 1.22, 0);
+  armL.position.set(-0.22, 1.32, 0);
+  armR.position.set(0.22, 1.32, 0);
   armL.name = "arm";
   armR.name = "arm";
   const gun = new THREE.Mesh(
@@ -255,7 +271,7 @@ function makeMember(color: string, role: Role): Member {
   board.position.set(0.02, -0.42, 0.12);
   armR.add(board);
   board.visible = role === "lollipop";
-  group.add(torso, head, helmet, legL, legR, armL, armR);
+  group.add(torso, stripe, hips, head, helmet, visor, legL, legR, bootL, bootR, armL, armR);
   return { role, group, armL, armR, gun, board, boardMat, homeX: 0, homeZ: 0 };
 }
 

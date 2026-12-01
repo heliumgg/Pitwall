@@ -1,10 +1,13 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import type { Track, TrackSample } from "../track/circuit.ts";
+import { QUALITY, type GraphicsQuality } from "./quality.ts";
+import { asphaltMaps, crowdTexture, fenceTexture, grassTexture, gravelTexture } from "./surfaces.ts";
 
 export interface TrackVisual {
   group: THREE.Group;
   startLights: THREE.Mesh[];
+  setDetail(quality: GraphicsQuality): void;
 }
 
 const UP = new THREE.Vector3(0, 1, 0);
@@ -13,20 +16,24 @@ const _p = new THREE.Vector3();
 const _q = new THREE.Quaternion();
 const _s = new THREE.Vector3(1, 1, 1);
 
-export function buildTrackVisual(track: Track): TrackVisual {
+export function buildTrackVisual(track: Track, quality: GraphicsQuality = "medium"): TrackVisual {
   const group = new THREE.Group();
   group.name = "circuit";
+  const asphaltTex = asphaltMaps();
   const asphalt = new THREE.MeshStandardMaterial({
-    color: 0x2c3036,
-    roughness: 0.92,
+    color: 0xffffff,
+    map: asphaltTex.map,
+    roughnessMap: asphaltTex.roughnessMap,
+    roughness: 1,
     metalness: 0.04,
-    roughnessMap: grainTexture(),
+    envMapIntensity: 0.35,
     side: THREE.DoubleSide,
   });
-  const lineMat = new THREE.MeshStandardMaterial({ color: 0xf2f4f7, roughness: 0.6, side: THREE.DoubleSide });
+  const lineMat = new THREE.MeshStandardMaterial({ color: 0xf4f6f8, roughness: 0.45, side: THREE.DoubleSide });
   const pitMat = new THREE.MeshStandardMaterial({
-    color: 0x343942,
-    roughness: 0.88,
+    color: 0x3a404a,
+    map: asphaltTex.map,
+    roughness: 0.9,
     metalness: 0.05,
     side: THREE.DoubleSide,
   });
@@ -73,30 +80,9 @@ export function buildTrackVisual(track: Track): TrackVisual {
   group.add(gridMarks(track));
   const lights = gantry(track, group);
   scenery(track, group);
-  return { group, startLights: lights };
-}
-
-function grainTexture(): THREE.CanvasTexture {
-  const c = document.createElement("canvas");
-  c.width = 128;
-  c.height = 128;
-  const g = c.getContext("2d");
-  if (!g) return new THREE.CanvasTexture(c);
-  const img = g.createImageData(128, 128);
-  for (let i = 0; i < img.data.length; i += 4) {
-    const n = 150 + Math.random() * 40;
-    img.data[i] = n;
-    img.data[i + 1] = n;
-    img.data[i + 2] = n;
-    img.data[i + 3] = 255;
-  }
-  g.putImageData(img, 0, 0);
-  const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.colorSpace = THREE.NoColorSpace;
-  tex.repeat.set(1, 1);
-  return tex;
+  const detail = dressCircuit(track, group);
+  detail.setDetail(quality);
+  return { group, startLights: lights, setDetail: (next) => detail.setDetail(next) };
 }
 
 function ribbonGeometry(samples: TrackSample[], length: number, half: number, y: number): THREE.BufferGeometry {
@@ -167,32 +153,48 @@ function pitGeometry(track: Track, y: number): THREE.BufferGeometry | null {
   return geo;
 }
 
-function kerbMesh(track: Track): THREE.Mesh {
-  const parts: THREE.BufferGeometry[] = [];
-  const red = new THREE.Color(0xd23a2f);
-  const white = new THREE.Color(0xf4f6f8);
+function kerbMesh(track: Track): THREE.Group {
+  const reds: THREE.BufferGeometry[] = [];
+  const whites: THREE.BufferGeometry[] = [];
   const step = 4;
   for (let i = 0; i < track.samples.length; i += step) {
     const s = track.samples[i];
-    const color = (Math.floor(s.s / 4) % 2 === 0 ? red : white);
+    const red = Math.floor(s.s / 4) % 2 === 0;
     for (const side of [-1, 1]) {
       const lat = side * (track.halfWidth + track.kerb * 0.5);
-      parts.push(coloredBox(track.kerb * 0.96, 0.07, 3.7, s.x + s.nx * lat, 0.06, s.z + s.nz * lat, Math.atan2(s.tx, s.tz), color));
+      const box = plainBox(track.kerb * 0.96, 0.08, 3.7, s.x + s.nx * lat, 0.07, s.z + s.nz * lat, Math.atan2(s.tx, s.tz));
+      (red ? reds : whites).push(box);
     }
   }
-  const geo = mergeGeometries(parts, false);
-  parts.forEach((g) => g.dispose());
-  const mesh = new THREE.Mesh(
-    geo,
-    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.02, side: THREE.DoubleSide }),
-  );
-  mesh.receiveShadow = true;
-  return mesh;
+  const group = new THREE.Group();
+  const redGeo = mergeGeometries(reds, false);
+  const whiteGeo = mergeGeometries(whites, false);
+  reds.forEach((g) => g.dispose());
+  whites.forEach((g) => g.dispose());
+  const redMat = new THREE.MeshStandardMaterial({
+    color: 0xd23a2f,
+    emissive: 0xff4a38,
+    emissiveIntensity: 2.4,
+    roughness: 0.42,
+  });
+  const whiteMat = new THREE.MeshStandardMaterial({
+    color: 0xf4f6f8,
+    emissive: 0xfff4e8,
+    emissiveIntensity: 0.22,
+    roughness: 0.4,
+  });
+  for (const [geo, mat] of [[redGeo, redMat], [whiteGeo, whiteMat]] as const) {
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.receiveShadow = true;
+    group.add(mesh);
+  }
+  return group;
 }
 
 function gravelMesh(track: Track): THREE.Mesh {
   const pos: number[] = [];
   const nrm: number[] = [];
+  const uv: number[] = [];
   const idx: number[] = [];
   let vert = 0;
   const samples = track.samples;
@@ -209,20 +211,23 @@ function gravelMesh(track: Track): THREE.Mesh {
       [b.x + b.nx * outer, b.z + b.nz * outer],
       [b.x + b.nx * inner, b.z + b.nz * inner],
     ];
-    for (const [x, z] of quad) {
-      pos.push(x, 0.012, z);
+    const u0 = a.s * 0.04;
+    quad.forEach(([x, z], corner) => {
+      pos.push(x, 0.02, z);
       nrm.push(0, 1, 0);
-    }
+      uv.push(u0, corner % 2);
+    });
     idx.push(vert, vert + 1, vert + 2, vert, vert + 2, vert + 3);
     vert += 4;
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
   geo.setAttribute("normal", new THREE.Float32BufferAttribute(nrm, 3));
+  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
   geo.setIndex(idx);
   const mesh = new THREE.Mesh(
     geo,
-    new THREE.MeshStandardMaterial({ color: 0xc2b39a, roughness: 1, side: THREE.DoubleSide }),
+    new THREE.MeshStandardMaterial({ map: gravelTexture(), color: 0xffffff, roughness: 1, side: THREE.DoubleSide }),
   );
   mesh.receiveShadow = true;
   return mesh;
@@ -236,7 +241,7 @@ function wallMesh(track: Track): THREE.Mesh {
   parts.forEach((g) => g.dispose());
   const mesh = new THREE.Mesh(
     geo,
-    new THREE.MeshStandardMaterial({ color: 0xb7bdc7, roughness: 0.82, metalness: 0.02 }),
+    new THREE.MeshStandardMaterial({ color: 0xb4bcc6, roughness: 0.38, metalness: 0.72 }),
   );
   mesh.castShadow = true;
   mesh.receiveShadow = true;
@@ -249,7 +254,7 @@ function grass(track: Track): THREE.Mesh {
   const d = b.maxZ - b.minZ + 520;
   const mesh = new THREE.Mesh(
     new THREE.PlaneGeometry(w, d),
-    new THREE.MeshStandardMaterial({ color: 0x3d6b3c, roughness: 1, metalness: 0 }),
+    new THREE.MeshStandardMaterial({ map: grassTexture(), color: 0xffffff, roughness: 1, metalness: 0 }),
   );
   mesh.rotation.x = -Math.PI / 2;
   mesh.position.set((b.minX + b.maxX) / 2, 0, (b.minZ + b.maxZ) / 2);
@@ -465,24 +470,151 @@ function plainBox(w: number, h: number, d: number, x: number, y: number, z: numb
   return geo;
 }
 
-function coloredBox(
-  w: number,
-  h: number,
-  d: number,
-  x: number,
-  y: number,
-  z: number,
-  yaw: number,
-  color: THREE.Color,
-): THREE.BufferGeometry {
-  const geo = plainBox(w, h, d, x, y, z, yaw);
-  const count = geo.attributes.position.count;
-  const colors = new Float32Array(count * 3);
-  for (let i = 0; i < count; i++) {
-    colors[i * 3] = color.r;
-    colors[i * 3 + 1] = color.g;
-    colors[i * 3 + 2] = color.b;
+function dressCircuit(track: Track, group: THREE.Group): { setDetail(quality: GraphicsQuality): void } {
+  const maxTrees = QUALITY.high.trees;
+  const dummy = new THREE.Object3D();
+  const bark = new THREE.MeshStandardMaterial({ color: 0x5a4636, roughness: 0.9 });
+  const leaf = new THREE.MeshStandardMaterial({ color: 0x2f6a34, roughness: 0.85 });
+  const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.16, 0.28, 2.4, 5), bark, maxTrees);
+  const crowns = new THREE.InstancedMesh(new THREE.ConeGeometry(1.35, 3.1, 6), leaf, maxTrees);
+  trunks.castShadow = false;
+  crowns.castShadow = false;
+  let treeCount = 0;
+  for (let i = 0; i < track.samples.length && treeCount < maxTrees; i += 6) {
+    const s = track.samples[i];
+    if (s.s > track.pit.entryS - 30 && s.s < track.pit.exitS + 50) continue;
+    const side = treeCount % 2 === 0 ? 1 : -1;
+    const lat = side * (track.wallLat + 9 + ((i * 17) % 12));
+    const x = s.x + s.nx * lat;
+    const z = s.z + s.nz * lat;
+    const scale = 0.75 + ((i * 13) % 10) / 18;
+    dummy.position.set(x, 1.2 * scale, z);
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.setScalar(scale);
+    dummy.updateMatrix();
+    trunks.setMatrixAt(treeCount, dummy.matrix);
+    dummy.position.y = 3.15 * scale;
+    dummy.updateMatrix();
+    crowns.setMatrixAt(treeCount, dummy.matrix);
+    treeCount += 1;
   }
-  geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
-  return geo;
+  trunks.count = treeCount;
+  crowns.count = treeCount;
+  group.add(trunks, crowns);
+
+  const tyreGeo = new THREE.TorusGeometry(0.34, 0.13, 5, 8);
+  tyreGeo.rotateX(Math.PI / 2);
+  const stack = new THREE.Group();
+  for (let n = 0; n < 3; n++) {
+    const ring = new THREE.Mesh(tyreGeo);
+    ring.position.y = 0.16 + n * 0.28;
+    stack.add(ring);
+  }
+  const tyreMat = new THREE.MeshStandardMaterial({ color: 0x1a1c20, roughness: 0.86 });
+  const tyreMesh = new THREE.InstancedMesh(mergeStack(stack), tyreMat, 80);
+  let tyres = 0;
+  for (let i = 0; i < track.samples.length && tyres < 80; i += 10) {
+    const s = track.samples[i];
+    if (Math.abs(s.curvature) < 0.02) continue;
+    const side = -Math.sign(s.curvature) || 1;
+    dummy.position.set(s.x + s.nx * side * (track.wallLat + 0.2), 0, s.z + s.nz * side * (track.wallLat + 0.2));
+    dummy.rotation.set(0, Math.atan2(s.tx, s.tz), 0);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    tyreMesh.setMatrixAt(tyres, dummy.matrix);
+    tyres += 1;
+  }
+  tyreMesh.count = tyres;
+  tyreMesh.castShadow = true;
+  group.add(tyreMesh);
+
+  const fenceMat = new THREE.MeshStandardMaterial({
+    map: fenceTexture(),
+    transparent: true,
+    alphaTest: 0.4,
+    roughness: 0.6,
+    metalness: 0.15,
+    side: THREE.DoubleSide,
+  });
+  const fence = new THREE.InstancedMesh(new THREE.PlaneGeometry(8, 2.1), fenceMat, 220);
+  let fences = 0;
+  for (let i = 0; i < track.samples.length && fences < 220; i += 14) {
+    const s = track.samples[i];
+    for (const side of [-1, 1]) {
+      if (fences >= 220) break;
+      dummy.position.set(s.x + s.nx * side * (track.wallLat + 1.6), 1.15, s.z + s.nz * side * (track.wallLat + 1.6));
+      dummy.rotation.set(0, Math.atan2(s.tx, s.tz) + Math.PI / 2, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      fence.setMatrixAt(fences, dummy.matrix);
+      fences += 1;
+    }
+  }
+  fence.count = fences;
+  group.add(fence);
+
+  const dashMat = new THREE.MeshStandardMaterial({ color: 0xf7f7f2, roughness: 0.5 });
+  const dashes = new THREE.InstancedMesh(new THREE.BoxGeometry(0.14, 0.02, 2.4), dashMat, 160);
+  let dashCount = 0;
+  for (let i = 0; i < track.samples.length && dashCount < 160; i += 8) {
+    const s = track.samples[i];
+    if (Math.abs(s.curvature) > 0.015) continue;
+    if (Math.floor(s.s / 8) % 2 === 0) continue;
+    dummy.position.set(s.x, 0.055, s.z);
+    dummy.rotation.set(0, Math.atan2(s.tx, s.tz), 0);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    dashes.setMatrixAt(dashCount, dummy.matrix);
+    dashCount += 1;
+  }
+  dashes.count = dashCount;
+  group.add(dashes);
+
+  const crowdMat = new THREE.MeshStandardMaterial({ map: crowdTexture(), roughness: 0.8 });
+  const crowds: THREE.Mesh[] = [];
+  const pitSide = Math.sign(track.pit.lateral) || 1;
+  for (let n = 0; n < 6; n++) {
+    const s = track.length * ((n + 0.5) / 6);
+    const side = n % 2 === 0 ? -pitSide : pitSide;
+    const pose = track.pointAt(s, side * (track.wallLat + 14));
+    const stand = new THREE.Mesh(
+      new THREE.BoxGeometry(28, 3.4, 8),
+      new THREE.MeshStandardMaterial({ color: 0x8d3a42, roughness: 0.75 }),
+    );
+    stand.position.set(pose.x, 1.7, pose.z);
+    stand.quaternion.setFromAxisAngle(UP, pose.yaw);
+    stand.castShadow = true;
+    stand.receiveShadow = true;
+    group.add(stand);
+    const people = new THREE.Mesh(new THREE.PlaneGeometry(26, 2.2), crowdMat);
+    people.position.set(pose.x - pose.nx * side * 3.6, 2.2, pose.z - pose.nz * side * 3.6);
+    people.quaternion.setFromAxisAngle(UP, pose.yaw);
+    group.add(people);
+    crowds.push(people);
+  }
+
+  return {
+    setDetail(quality: GraphicsQuality) {
+      const settings = QUALITY[quality];
+      const shown = Math.min(settings.trees, treeCount);
+      trunks.count = shown;
+      crowns.count = shown;
+      for (const card of crowds) card.visible = settings.crowd;
+    },
+  };
+}
+
+function mergeStack(group: THREE.Group): THREE.BufferGeometry {
+  group.updateMatrixWorld(true);
+  const parts: THREE.BufferGeometry[] = [];
+  group.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const geo = mesh.geometry.clone();
+    geo.applyMatrix4(mesh.matrix);
+    parts.push(geo);
+  });
+  const merged = mergeGeometries(parts, false);
+  parts.forEach((g) => g.dispose());
+  return merged;
 }
