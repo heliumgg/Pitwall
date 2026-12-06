@@ -312,7 +312,12 @@ func _refresh_hud() -> void:
 	var leader_lap := 1
 	for car in session.cars:
 		leader_lap = maxi(leader_lap, car.laps_completed + 1)
-	lap_label.text = "LAP %d / %d" % [mini(leader_lap, session.laps), session.laps]
+	var flag := ""
+	if session.flag == "yellow":
+		flag = "  YELLOW S%d" % session.yellow_sector
+	elif session.flag == "sc":
+		flag = "  VSC"
+	lap_label.text = "LAP %d / %d%s" % [mini(leader_lap, session.laps), session.laps, flag]
 	clock_label.text = Mathx.format_clock(session.race_time)
 	var rig := get_tree().get_first_node_in_group("camera_rig")
 	if rig != null and rig.has_method("label"):
@@ -355,6 +360,11 @@ func _fill_tower(row: Dictionary, car: RaceCar, session: RaceSession) -> void:
 func _fill_card(card: Dictionary, car: RaceCar, _session: RaceSession) -> void:
 	card.title.text = "%s  %s" % [car.number, car.driver_name]
 	card.team.text = "%s   P%d   %s" % [car.team_code, car.place, _phase_label(car)]
+	if car.phase == "pit-stop" and not car.wheel_service.is_empty():
+		var bits: PackedStringArray = []
+		for service in car.wheel_service:
+			bits.append("%.2f" % float(service))
+		card.team.text = "%s  %s  %s" % [car.pit_label, car.pit_penalty, " ".join(bits)]
 	card.team.add_theme_color_override("font_color", car.color)
 	card.fuel.text = "FUEL  %.0f kg" % car.fuel
 	card.temp.text = "TEMP  %.0f°" % car.tyre_temp
@@ -580,9 +590,16 @@ func _car_card() -> Dictionary:
 		card.tyres[compound.id] = button
 	card.box = Button.new()
 	card.box.text = "BOX"
-	card.box.custom_minimum_size = Vector2(72, 28)
+	card.box.custom_minimum_size = Vector2(64, 28)
 	card.box.pressed.connect(_box.bind(card))
 	tyre_row.add_child(card.box)
+	var wing := Button.new()
+	wing.text = "WING"
+	wing.toggle_mode = true
+	wing.custom_minimum_size = Vector2(64, 28)
+	wing.pressed.connect(_toggle_wing.bind(card))
+	tyre_row.add_child(wing)
+	card.wing = wing
 	return card
 
 
@@ -607,6 +624,12 @@ func _pick_tyre(card: Dictionary, id: String) -> void:
 	var car := _card_car(card)
 	if car != null:
 		selected_compound[car.id] = id
+
+
+func _toggle_wing(card: Dictionary) -> void:
+	var car := _card_car(card)
+	if car != null and car.phase != "pit-stop":
+		car.repair_wing = not car.repair_wing
 
 
 func _box(card: Dictionary) -> void:

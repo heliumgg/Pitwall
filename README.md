@@ -24,10 +24,13 @@ On the start screen pick a team, a distance (6, 10 or 15 laps) and the starting 
 | Space | Pause |
 | C | Cycle the monitor: TV, chase, onboard, helicopter, pit |
 | B | Box or cancel the car you are watching, if it is yours |
+| F | Force a crash on the car you are watching (debug) |
 
-The timing tower is on the right. Click a row to put that car on the monitor. Your two cars have tyre wear, temperature, fuel, a pace mode (Push / Std / Save) and a Box command. Pick the next compound, then Box. Cancel withdraws the call before the car commits to the pit lane.
+The timing tower is on the right. Click a row to put that car on the monitor. Your two cars have tyre wear, temperature, fuel, a pace mode (Push / Std / Save) and a Box command. Pick the next compound, then Box. Cancel withdraws the call before the car commits to the pit lane. A wing toggle adds a front-wing change to the next stop.
 
-A stop is basic in this build: the car drives the pit lane, stops at its box, the compound changes, and it rejoins. The crew timeline is the next milestone.
+Launch with `--crash` to throw the watched car into the wall a few seconds after the start.
+
+A stop follows the crew timeline: marks, jacks, four wheel guns, an optional front wing, and the release light. The pit monitor and the car card show the phase, the stationary time, and a time for each wheel. Crew skill, a slow gun, a cross-thread, an unsafe release, and a double-stack wait all change the stop. Under a safety car the stop is shorter.
 
 ## Test
 
@@ -44,7 +47,9 @@ The script runs a 3-lap race at high simulation speed and exits 0 only if:
 - every car completes the race (at least 8 must; the run expects all 10)
 - cars pass each other
 - lateral positions are spread across the track, not stacked on one line
-- the armed car finishes a pit stop, changes compound, and rejoins
+- the armed car finishes a pit stop, changes compound, rejoins, and records a time for each wheel gun
+- a forced crash damages a wing, throws debris, and brings out a yellow or a virtual safety car
+- a car reaches an open-wheel straight-line speed
 - tyre wear accumulates
 
 ## Export a Windows build
@@ -71,4 +76,4 @@ GitHub Actions (`.github/workflows/windows.yml`) downloads Godot and the templat
 
 ## What this build does not do yet
 
-Roll and pitch are locked so a hit shoves and spins a car without flipping the field. Body deformation, detachable panels, the crew pit-stop timeline, weather, and the endurance/GT rules are later milestones. See the notes at the end of the latest change for the G2 and G3 plan.
+Weather, and the endurance and GT rules, are later milestones. Crashes already dent the body, break wings and wheels off as debris, and can bring out a yellow or a virtual safety car. A big hit can spin or roll the car; normal driving stays upright.

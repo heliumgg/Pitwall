@@ -1,14 +1,26 @@
 class_name RaceCar
 extends RigidBody3D
-## Raycast-suspension rigid body. Jolt resolves collisions with cars and walls.
-## Roll and pitch are locked for this milestone so a hit shoves and spins the car
-## without flipping the field. G2 unlocks them for deformation and detachable panels.
+## Raycast-suspension rigid body. Jolt resolves collisions with cars, walls and debris.
+## Roll and pitch stay locked in normal driving and release for a moment after a big hit,
+## so a crash can spin, flip or roll the car without upsetting the rest of the field.
 
 const RADIUS := 0.33
 const REST := 0.22
 const RAY_LEN := 0.9
-const STIFF := 18000.0
-const DAMP := 5200.0
+const STIFF := 52000.0
+const DAMP := 9000.0
+
+var damage := DamageModel.new()
+var pending_hits: Array = []
+var _hit_cool := 0.0
+var speed_limit := 400.0
+var invert_time := 0.0
+var repair_wing := false
+var pit_plan: Dictionary = {}
+var pit_label := ""
+var pit_held := false
+var pit_penalty := ""
+var wheel_service: Array[float] = []
 
 var id: int = 0
 var team_index: int = 0
@@ -122,12 +134,15 @@ func setup(data: Dictionary) -> void:
 	continuous_cd = true
 	axis_lock_angular_x = true
 	axis_lock_angular_z = true
-	angular_damp = 0.6
-	linear_damp = 0.02
+	contact_monitor = true
+	max_contacts_reported = 8
+	linear_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
+	linear_damp = 0.0
+	angular_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
+	angular_damp = 0.35
 	gravity_scale = 1.0
-	contact_monitor = false
 	collision_layer = 4
-	collision_mask = 1 | 2 | 4
+	collision_mask = 2 | 4
 	var material := PhysicsMaterial.new()
 	material.friction = 0.12
 	material.bounce = 0.04
@@ -251,6 +266,13 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	right = right.normalized()
 
 	var vel := state.linear_velocity
+	var flat := Vector3(vel.x, 0.0, vel.z)
+	if flat.length() > 98.0 and basis.y.dot(Vector3.UP) > 0.55:
+		flat = flat.normalized() * 98.0
+		vel.x = flat.x
+		vel.z = flat.z
+		vel.y = clampf(vel.y, -6.0, 6.0)
+		state.linear_velocity = vel
 	var v_long := vel.dot(fwd)
 	var v_lat := vel.dot(right)
 	speed = v_long
@@ -275,20 +297,30 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		if hit.is_empty():
 			continue
 		var dist := from.distance_to(hit.position)
-		var compression := clampf((REST + RADIUS) - dist, -0.08, 0.3)
+		var compression := (REST + RADIUS) - dist
+		if compression <= 0.0:
+			continue
+		compression = minf(compression, 0.22)
 		var offset: Vector3 = hit.position - origin
 		var point_vel := state.linear_velocity + state.angular_velocity.cross(offset)
-		var force := compression * STIFF - point_vel.y * DAMP
+		var damp_f := clampf(-point_vel.y * DAMP, -mass * 5.0, mass * 5.0)
+		var force := compression * STIFF + damp_f
 		if force > 0.0:
 			force = minf(force, mass * 22.0)
 			state.apply_force(Vector3.UP * force, offset)
 			load += force
 			wheels_hit += 1
 
-	if origin.y < 0.3:
-		state.apply_central_force(Vector3.UP * mass * 30.0)
 	var vel_y := state.linear_velocity
-	if wheels_hit >= 3 and vel_y.y > 0.35:
+	var upright_now := basis.y.dot(Vector3.UP) > 0.82
+	if origin.y < 0.16 or (upright_now and origin.y > 1.6):
+		var planted_at := state.transform
+		planted_at.origin.y = 0.44 if upright_now else 0.28
+		state.transform = planted_at
+		vel_y.y = 0.0
+		state.linear_velocity = vel_y
+		origin.y = planted_at.origin.y
+	elif wheels_hit >= 3 and vel_y.y > 0.35:
 		vel_y.y *= 0.15
 		state.linear_velocity = vel_y
 	elif origin.y > 1.05:
@@ -308,25 +340,26 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	if fuel <= 0.05:
 		engine *= 0.2
 	var brake := cmd_brake * max_brake
-	var drag := drag_k * cmd_drag_scale * v_long * absf(v_long)
+	var mods := damage.modifiers()
+	var drag := drag_k * cmd_drag_scale * float(mods.drag) * v_long * absf(v_long)
 	var oppose := signf(v_long) if absf(v_long) > 0.35 else 1.0
 	var long_f := engine - brake * oppose - drag
 	var lat_f := clampf(-v_lat * mass * 4.5, -max_f, max_f)
 	var long_c := clampf(long_f, -max_f, max_f)
-	var mag := sqrt(lat_f * lat_f + long_c * long_c)
-	if mag > max_f and mag > 0.001:
-		var scale := max_f / mag
-		lat_f *= scale
-		long_c *= scale
+	var drive_cap := max_f * (0.82 if cmd_brake < 0.2 else 0.55)
+	long_c = clampf(long_c, -drive_cap, drive_cap)
+	var lat_cap := sqrt(maxf(0.0, max_f * max_f - long_c * long_c))
+	lat_f = clampf(lat_f, -lat_cap, lat_cap)
 	state.apply_central_force(fwd * long_c + right * lat_f)
 	var rail := Vector3(cmd_nx, 0.0, cmd_nz)
-	if rail.length_squared() > 0.2 and phase != "grid" and phase != "pit-stop" and phase != "retired":
+	var planted := damage.hit_age > 1.15 and basis.y.dot(Vector3.UP) > 0.45
+	if rail.length_squared() > 0.2 and planted and phase != "grid" and phase != "pit-stop" and phase != "retired":
 		rail = rail.normalized()
 		var hold := cmd_hold - origin
 		hold.y = 0.0
 		var lat_err := hold.dot(rail)
 		var v_rail := state.linear_velocity.dot(rail)
-		var pull := clampf(lat_err * 7.0 - v_rail * 3.5, -16.0, 16.0)
+		var pull := clampf(lat_err * 4.0 - v_rail * 4.5, -9.0, 9.0)
 		state.apply_central_force(rail * pull * mass)
 
 	var aim := cmd_aim - origin
@@ -336,10 +369,44 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		var heading := atan2(fwd.x, fwd.z)
 		var err := Mathx.wrap_pi(aim_yaw - heading)
 		var max_rate := lerpf(1.6, 0.85, clampf(absf(v_long) / 60.0, 0.0, 1.0))
-		var desired := clampf(err * 2.6 + cmd_yaw_ff, -max_rate, max_rate)
+		var desired := clampf(err * 2.6 + cmd_yaw_ff + float(damage.modifiers().steer_pull) * 0.8, -max_rate, max_rate)
 		var av := state.angular_velocity
-		av.y = lerpf(av.y, desired, 0.28)
+		var blend := 0.28 if damage.hit_age > 1.0 else 0.04
+		av.y = lerpf(av.y, desired, blend)
 		state.angular_velocity = av
 
-	var align := basis.y.cross(Vector3.UP)
-	state.apply_torque(align * mass * 5.0)
+	damage.age(1.0 / 60.0)
+	if _hit_cool > 0.0:
+		_hit_cool -= 1.0 / 60.0
+	_collect_contacts(state)
+	var upright_enough := basis.y.dot(Vector3.UP) > 0.72
+	var loose := damage.hit_age < 1.8 or not upright_enough
+	axis_lock_angular_x = not loose
+	axis_lock_angular_z = not loose
+	if not loose:
+		var spin := state.angular_velocity
+		spin.x = 0.0
+		spin.z = 0.0
+		state.angular_velocity = spin
+	else:
+		var align := basis.y.cross(Vector3.UP)
+		state.apply_torque(align * mass * 1.2)
+
+
+func _collect_contacts(state: PhysicsDirectBodyState3D) -> void:
+	if _hit_cool > 0.0 or phase == "grid" or phase == "pit-stop" or phase == "pit-lane" or phase == "pit-exit":
+		return
+	for i in state.get_contact_count():
+		var impulse := state.get_contact_impulse(i).length()
+		if impulse < 48000.0:
+			continue
+		var local: Vector3 = state.get_contact_local_position(i)
+		var other := state.get_contact_collider_object(i)
+		var kind := "wall"
+		if other is RaceCar:
+			kind = "car"
+		elif other != null and str(other.name).begins_with("Debris"):
+			kind = "debris"
+		pending_hits.append({"impulse": impulse, "local": local, "kind": kind, "point": state.get_contact_collider_position(i)})
+		_hit_cool = 0.25
+		return

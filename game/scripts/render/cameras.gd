@@ -13,6 +13,7 @@ const NAMES := {
 var mode: String = "tv"
 var camera: Camera3D
 var session: RaceSession
+var close_chase := false
 var _snap := true
 
 
@@ -63,7 +64,10 @@ func _process(delta: float) -> void:
 		"tv":
 			_tv(car, dt)
 		"chase":
-			_follow(car, dt, 9.0, 3.3, 6.0, 0.7)
+			if close_chase:
+				_follow(car, dt, 4.6, 1.7, 0.6, 0.45)
+			else:
+				_follow(car, dt, 9.0, 3.3, 6.0, 0.7)
 		"onboard":
 			_onboard(car, dt)
 		"helicopter":
@@ -113,8 +117,8 @@ func _pit(car: RaceCar, delta: float) -> void:
 			break
 	var box: Dictionary = session.track.pit_boxes[subject.team_index]
 	var right := Vector3(float(box.nx), 0.0, float(box.nz))
-	var from := Vector3(float(box.x), 3.1, float(box.z)) + right * 7.5 + Vector3.UP * 0.4
-	var look := subject.global_position + Vector3.UP * 0.6
+	var from := Vector3(float(box.x), 2.2, float(box.z)) - right * 9.0 + Vector3.UP * 1.1
+	var look := subject.global_position + Vector3.UP * 0.55
 	_move(from, look, delta, 3.5)
 
 

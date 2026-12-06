@@ -199,13 +199,26 @@ static func _garages(root: Node3D, track: Circuit, series: SeriesConfig) -> void
 		stall.add_child(label)
 		for c in 4:
 			var crew := MeshInstance3D.new()
+			crew.name = "CrewGun%d" % c
 			var capsule := CapsuleMesh.new()
 			capsule.radius = 0.22
 			capsule.height = 1.15
 			crew.mesh = capsule
 			crew.material_override = _mat(color.lightened(0.15) if c % 2 == 0 else Color(0.12, 0.13, 0.15), 0.7)
-			crew.position = Vector3(-2.2 + float(c) * 1.15, 0.85, 3.1)
+			crew.position = Vector3(-1.7 + float(c) * 1.1, 0.9, 3.2)
 			stall.add_child(crew)
+		for j in 2:
+			var jack := MeshInstance3D.new()
+			jack.name = "CrewJack%d" % j
+			var capsule := CapsuleMesh.new()
+			capsule.radius = 0.22
+			capsule.height = 1.2
+			jack.mesh = capsule
+			jack.material_override = _mat(Color(0.85, 0.45, 0.1), 0.6)
+			jack.position = Vector3(-0.7 + float(j) * 1.4, 0.9, 3.6)
+			stall.add_child(jack)
+		stall.set_script(load("res://scripts/render/pit_crew.gd"))
+		stall.set_meta("team_index", i)
 
 
 static func _trees(root: Node3D, track: Circuit) -> void:

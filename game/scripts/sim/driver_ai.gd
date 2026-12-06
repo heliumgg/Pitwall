@@ -17,7 +17,7 @@ func decide(car: RaceCar, track: Circuit, line: RacingLine, cars: Array, race_ti
 		follow_pit = true
 
 	var surface := track.surface_grip(car.lateral, car.phase != "racing")
-	var mu := car.tyre_mu * car.compound_grip * car.wear_grip() * car.temp_grip() * surface
+	var mu := car.tyre_mu * car.compound_grip * car.wear_grip() * car.temp_grip() * surface * float(car.damage.modifiers().grip) * float(car.damage.modifiers().downforce)
 	car.cmd_mu = mu
 
 	var target := _plan_speed(car, track, mu)
@@ -37,6 +37,7 @@ func decide(car: RaceCar, track: Circuit, line: RacingLine, cars: Array, race_ti
 
 	if car.finished:
 		target = minf(target, 28.0)
+	target = minf(target, car.speed_limit)
 
 	var extra := 0.0
 	var throttle_scale := 1.0
@@ -126,13 +127,22 @@ func _box_speed(car: RaceCar, cars: Array, s_pit: float) -> float:
 
 func _plan_speed(car: RaceCar, track: Circuit, mu: float) -> float:
 	var scale := clampf(car.pace, 0.94, 1.03)
-	var cap := 80.0 * scale * car.car_pace
+	var clear := true
+	var look := 0.0
+	while look < 200.0:
+		if absf(float(track.point_at(car.s + look, 0.0).curvature)) > 0.007:
+			clear = false
+			break
+		look += 25.0
+	if clear:
+		return 94.0 * scale * car.car_pace
+	var cap := 96.0 * scale * car.car_pace
 	var mass := maxf(400.0, car.mass)
-	var a_plan := lerpf(7.2, 10.5, car.aggression) * clampf(mu / 1.45, 0.7, 1.05)
+	var a_plan := lerpf(15.0, 18.0, car.aggression) * clampf(mu / 1.45, 0.8, 1.05)
 	var d := 0.0
-	while d <= 170.0:
+	while d <= 280.0:
 		var k := absf(float(track.point_at(car.s + d, 0.0).curvature))
-		var v_corner := _corner_speed(k, mu, mass, car.down_k) * scale * 0.86
+		var v_corner := _corner_speed(k, mu, mass, car.down_k) * scale * 0.93
 		var v_need := sqrt(v_corner * v_corner + 2.0 * a_plan * d)
 		cap = minf(cap, v_need)
 		d += 8.0

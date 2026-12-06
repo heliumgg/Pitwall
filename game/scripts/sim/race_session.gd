@@ -20,6 +20,16 @@ var rng: Mathx.Rng
 var auto_pit: bool = true
 var player_team: String = "vale"
 var on_track_overtakes: int = 0
+var max_speed: float = 0.0
+var flag: String = "green"
+var yellow_sector: int = 0
+var debris: Array = []
+var debris_spawned: int = 0
+var saw_yellow := false
+var saw_sc := false
+var _pair_leader: Dictionary = {}
+var _incident_until: float = 0.0
+var _clear_since: float = 0.0
 var lateral_samples: Array = []
 var results: Array = []
 var fastest_driver: String = ""
@@ -166,8 +176,25 @@ func _physics_process(delta: float) -> void:
 		return
 	race_time += delta
 	_update_lights()
+	_flags(delta)
 	for car in cars:
 		_release(car)
+		_consume_hits(car)
+		car.speed_limit = 400.0
+		if flag == "yellow":
+			car.speed_limit = 52.0
+		elif flag == "sc":
+			car.speed_limit = 36.0
+		if car.global_basis.y.dot(Vector3.UP) < -0.25 and car.phase == "racing":
+			car.invert_time += delta
+			if car.invert_time > 3.0:
+				_retire(car, "ROLLED")
+		else:
+			car.invert_time = 0.0
+		if car.damage.terminal and car.phase == "racing":
+			_retire(car, "DAMAGE")
+		if absf(car.speed) < 100.0 and car.global_basis.y.dot(Vector3.UP) > 0.7:
+			max_speed = maxf(max_speed, absf(car.speed))
 		if car.phase == "grid":
 			continue
 		var old_s: float = car.s
@@ -208,8 +235,10 @@ func _progress(car: RaceCar) -> void:
 	car.hint = int(proj.index)
 	car.lateral = float(proj.lateral)
 	var ds := Mathx.forward_delta(prev, new_s, track.length)
-	if ds > 25.0 or ds < -12.0:
+	if float(proj.distance) > 18.0 or ds > 30.0 or ds < -12.0:
 		ds = 0.0
+		if float(proj.distance) > 18.0:
+			new_s = prev
 	car.travel += ds
 	if Mathx.passed_forward(prev, new_s, 0.0, track.length) and car.phase != "grid":
 		car.crossings += 1
@@ -274,10 +303,18 @@ func _pits(car: RaceCar, old_s: float, delta: float) -> void:
 			_begin_stop(car)
 	if car.phase == "pit-stop":
 		car.pit_timer += delta
-		if car.pit_timer >= car.pit_duration:
-			_complete_stop(car)
-	if car.phase == "pit-exit" and absf(car.lateral) < track.half_width + 2.8:
-		car.phase = "racing"
+		_advance_stop(car)
+	if car.phase == "pit-exit":
+		car.pit_timer += delta
+		var exit_proj := track.pit_project(car.global_position.x, car.global_position.z, car.pit_hint)
+		car.pit_hint = int(exit_proj.index)
+		var merged := float(exit_proj.s_track) >= track.pit_exit_s - 12.0
+		var on_track := absf(car.lateral) < track.half_width + 4.0
+		if merged or on_track or car.pit_timer > 14.0:
+			if not on_track and not merged:
+				car.pending_recover = track.point_at(track.pit_exit_s + 36.0, 0.0)
+				car.launch_speed = 24.0
+			car.phase = "racing"
 
 
 func _begin_stop(car: RaceCar) -> void:
@@ -286,8 +323,52 @@ func _begin_stop(car: RaceCar) -> void:
 	car.linear_velocity = Vector3.ZERO
 	car.angular_velocity = Vector3.ZERO
 	car.pit_timer = 0.0
-	car.pit_duration = car.pit_base * car.crew * rng.range_f(0.97, 1.06)
+	car.pit_held = false
+	car.pit_penalty = ""
+	var under := flag == "sc" or flag == "yellow"
+	car.pit_plan = PitPlan.build(car.pit_base, car.crew, car.repair_wing, under, car.rng)
+	car.pit_duration = float(car.pit_plan.stationary)
+	car.pit_label = "ON MARKS"
+	car.wheel_service = []
+	for wheel in car.pit_plan.wheels:
+		car.wheel_service.append(float(wheel.done) - float(wheel.gun_on))
 	car.speed = 0.0
+
+
+func _advance_stop(car: RaceCar) -> void:
+	if car.pit_plan.is_empty():
+		_complete_stop(car)
+		return
+	var elapsed := car.pit_timer
+	var stationary := float(car.pit_plan.stationary)
+	if elapsed >= stationary and not car.pit_held:
+		if _release_unsafe(car):
+			car.pit_held = true
+			car.pit_penalty = "UNSAFE +5s"
+			car.pit_duration = elapsed + 5.0
+			car.pit_label = "UNSAFE"
+			return
+		_complete_stop(car)
+		return
+	if car.pit_held and elapsed >= car.pit_duration and not _release_unsafe(car):
+		_complete_stop(car)
+		return
+	car.pit_label = PitPlan.label_at(car.pit_plan, elapsed, car.pit_held)
+
+
+func _release_unsafe(car: RaceCar) -> bool:
+	for other in cars:
+		if other == car or other.retired:
+			continue
+		if other.phase != "pit-lane" and other.phase != "pit-exit":
+			continue
+		if absf(other.speed) < 8.0:
+			continue
+		var ahead: float = float(other.s) - car.s
+		if ahead < -4.0 or ahead > 22.0:
+			continue
+		return true
+	return false
 
 
 func _complete_stop(car: RaceCar) -> void:
@@ -295,11 +376,19 @@ func _complete_stop(car: RaceCar) -> void:
 	_apply_compound(car, next_id)
 	car.tyre_wear = [0.02, 0.02, 0.02, 0.02]
 	car.tyre_temp = 76.0
+	car.damage.punctures = [false, false, false, false]
+	for i in 4:
+		car.damage.wheel_detached[i] = false
+	if car.repair_wing or (not car.pit_plan.is_empty() and bool(car.pit_plan.get("wing", false))):
+		car.damage.repair_front()
+	car.repair_wing = false
 	car.pit_count += 1
 	car.pit_completed = true
 	car.phase = "pit-exit"
 	car.freeze = false
-	car.launch_speed = 8.0
+	car.pit_timer = 0.0
+	car.pending_recover = track.pit_pose_at(car.box_s_pit + 22.0)
+	car.launch_speed = 18.0
 
 
 func _box_occupied(car: RaceCar) -> bool:
@@ -348,11 +437,17 @@ func _rank() -> void:
 		for j in range(i + 1, cars.size()):
 			var a: RaceCar = cars[i]
 			var b: RaceCar = cars[j]
-			var a_ahead_now := a.travel > b.travel
-			var a_ahead_prev := float(prev[a.id]) > float(prev[b.id])
-			if a_ahead_now == a_ahead_prev:
+			if a.phase != "racing" or b.phase != "racing" or a.finished or b.finished:
 				continue
-			if a.phase == "racing" and b.phase == "racing" and not a.finished and not b.finished:
+			var key := "%d-%d" % [mini(a.id, b.id), maxi(a.id, b.id)]
+			var leader_id := a.id if a.travel > b.travel else b.id
+			var margin := absf(a.travel - b.travel)
+			if margin < 12.0:
+				continue
+			if not _pair_leader.has(key):
+				_pair_leader[key] = leader_id
+			elif int(_pair_leader[key]) != leader_id:
+				_pair_leader[key] = leader_id
 				on_track_overtakes += 1
 	var leader: RaceCar = order[0]
 	for i in order.size():
@@ -637,6 +732,212 @@ func _log_line() -> void:
 	for car in order:
 		bits.append("%s p%d L%d %s %.0fkmh lat%.1f" % [car.number, car.place, car.laps_completed, car.phase, car.speed * 3.6, car.lateral])
 	print("t=%.1f  %s" % [race_time, " | ".join(bits)])
+
+
+func force_crash(id: int) -> void:
+	if id < 0 or id >= cars.size():
+		return
+	var car: RaceCar = cars[id]
+	if car.retired or car.phase == "grid":
+		return
+	var side := 1.0 if car.id % 2 == 0 else -1.0
+	var pose := track.point_at(car.s, side * (track.wall_lat - 1.4))
+	car.global_position = Vector3(float(pose.x), 0.46, float(pose.z))
+	car.linear_velocity = Vector3(float(pose.nx), 2.4, float(pose.nz)) * side * 22.0
+	car.angular_velocity = Vector3(side * 3.2, side * 1.4, 1.6)
+	var local := Vector3(0.15, 0.05, -1.7)
+	car.damage.register_impact(24000.0, local)
+	car.damage.front_wing = 0.12
+	car.damage.front_detached = true
+	car.damage.nose_detached = true
+	car.damage.punctures[0] = true
+	car.damage.hit_age = 0.0
+	_spawn_debris(car, "front-wing", local, car.color)
+	_spawn_debris(car, "nose", local + Vector3(0, 0.1, -0.4), car.color)
+	_notify_visual(car, local, 24000.0, "front-wing")
+	_raise_flag(car)
+
+
+func debug_open_pit(id: int) -> void:
+	if id < 0 or id >= cars.size():
+		return
+	var car: RaceCar = cars[id]
+	if phase != "green":
+		lights_out = true
+		phase = "green"
+		race_time = maxf(race_time, 1.0)
+	var box: Dictionary = track.pit_boxes[car.team_index]
+	var fwd := Vector3(float(box.tx), 0.0, float(box.tz))
+	car.global_transform = Transform3D(Basis.looking_at(fwd, Vector3.UP), Vector3(float(box.x), 0.46, float(box.z)))
+	car.s = float(box.s_track) if box.has("s_track") else car.s
+	car.phase = "pit-lane"
+	car.repair_wing = true
+	_begin_stop(car)
+
+
+func _consume_hits(car: RaceCar) -> void:
+	for hit in car.pending_hits:
+		var local: Vector3 = hit.local
+		var impulse := float(hit.impulse)
+		if str(hit.kind) == "debris" and impulse > 7000.0:
+			car.damage.punctures[car.id % 4] = true
+		var result := car.damage.register_impact(impulse, local)
+		if bool(result.damaged):
+			var part := str(result.detach)
+			if part != "":
+				_spawn_debris(car, part, local, car.color)
+			_notify_visual(car, local, impulse, part)
+			_raise_flag(car)
+	car.pending_hits.clear()
+
+
+func _spawn_debris(car: RaceCar, kind: String, local: Vector3, color: Color) -> void:
+	debris_spawned += 1
+	var body := RigidBody3D.new()
+	body.name = "Debris_%d" % debris_spawned
+	body.mass = 9.0 if kind.begins_with("wheel") else 4.5
+	body.collision_layer = 4
+	body.collision_mask = 1 | 2 | 4
+	body.continuous_cd = true
+	var col := CollisionShape3D.new()
+	var shape := BoxShape3D.new()
+	shape.size = Vector3(1.1, 0.08, 0.4) if "wing" in kind else Vector3(0.45, 0.22, 0.55)
+	col.shape = shape
+	body.add_child(col)
+	if not _is_headless():
+		var mesh := MeshInstance3D.new()
+		var box := BoxMesh.new()
+		box.size = shape.size
+		mesh.mesh = box
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color = color
+		mat.roughness = 0.45
+		mesh.material_override = mat
+		body.add_child(mesh)
+		_burst(car.global_transform * local, color)
+	add_child(body)
+	body.global_transform = car.global_transform * Transform3D(Basis.IDENTITY, local)
+	body.apply_impulse(Vector3(rng.range_f(-1, 1), 2.2, rng.range_f(-1, 1)) * 7.0)
+	body.angular_velocity = Vector3(rng.range_f(-4, 4), rng.range_f(-3, 3), rng.range_f(-4, 4))
+	debris.append({"body": body, "born": race_time})
+
+
+func _burst(at: Vector3, color: Color) -> void:
+	var sparks := CPUParticles3D.new()
+	sparks.one_shot = true
+	sparks.explosiveness = 0.9
+	sparks.amount = 28
+	sparks.lifetime = 0.45
+	sparks.direction = Vector3.UP
+	sparks.spread = 70.0
+	sparks.initial_velocity_min = 2.0
+	sparks.initial_velocity_max = 9.0
+	sparks.gravity = Vector3(0, -12, 0)
+	var mesh := BoxMesh.new()
+	mesh.size = Vector3(0.06, 0.06, 0.12)
+	sparks.mesh = mesh
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(1.0, 0.75, 0.3)
+	mat.emission_enabled = true
+	mat.emission = Color(1.0, 0.55, 0.15)
+	mat.emission_energy_multiplier = 3.0
+	sparks.material_override = mat
+	add_child(sparks)
+	sparks.global_position = at
+	sparks.emitting = true
+	var smoke := CPUParticles3D.new()
+	smoke.one_shot = true
+	smoke.amount = 16
+	smoke.lifetime = 1.4
+	smoke.explosiveness = 0.4
+	var puff := SphereMesh.new()
+	puff.radius = 0.18
+	puff.height = 0.36
+	smoke.mesh = puff
+	var fog := StandardMaterial3D.new()
+	fog.albedo_color = Color(0.25, 0.25, 0.28, 0.45)
+	fog.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	fog.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	smoke.material_override = fog
+	add_child(smoke)
+	smoke.global_position = at + Vector3(0, 0.4, 0)
+	smoke.emitting = true
+
+
+func _notify_visual(car: RaceCar, local: Vector3, impulse: float, part: String) -> void:
+	var vis := car.get_node_or_null("Visual")
+	if vis == null:
+		return
+	if vis.has_method("dent"):
+		vis.dent(local, clampf(impulse / 28000.0, 0.15, 0.85))
+	if part != "" and vis.has_method("detach"):
+		vis.detach(part)
+
+
+func _raise_flag(car: RaceCar) -> void:
+	if phase != "green":
+		return
+	var sector := 1
+	if car.s > track.sector_end.x:
+		sector = 2 if car.s < track.sector_end.y else 3
+	yellow_sector = sector
+	if flag == "green":
+		flag = "yellow"
+	_incident_until = maxf(_incident_until, race_time + 10.0)
+	saw_yellow = true
+
+
+func _flags(delta: float) -> void:
+	var now := race_time
+	var blocked := false
+	for piece in debris:
+		var body: Node3D = piece.body
+		if not is_instance_valid(body):
+			continue
+		var proj := track.project(body.global_position.x, body.global_position.z, 0)
+		if absf(float(proj.lateral)) < 3.2 and body.global_position.y < 1.4:
+			blocked = true
+	for raw in cars:
+		var car := raw as RaceCar
+		if car.retired:
+			continue
+		var up: float = car.global_basis.y.dot(Vector3.UP)
+		if up < 0.0 or (car.phase == "racing" and absf(car.speed) < 1.0 and car.damage.hit_age < 2.5 and absf(car.lateral) < track.half_width):
+			blocked = true
+	if blocked and phase == "green":
+		if flag == "green":
+			flag = "yellow"
+			saw_yellow = true
+			_incident_until = now + 8.0
+		elif flag == "yellow" and now > _incident_until:
+			flag = "sc"
+			saw_sc = true
+		_clear_since = 0.0
+	else:
+		_clear_since += delta
+		if flag != "green" and (_clear_since > 4.0 or now > _incident_until + 6.0):
+			flag = "green"
+			yellow_sector = 0
+	var kept: Array = []
+	for piece in debris:
+		var body: Node = piece.body
+		if not is_instance_valid(body):
+			continue
+		if now - float(piece.born) > 18.0:
+			body.queue_free()
+			continue
+		kept.append(piece)
+	debris = kept
+
+
+func _retire(car: RaceCar, reason: String) -> void:
+	if car.retired:
+		return
+	car.retired = true
+	car.phase = "retired"
+	car.freeze = true
+	car.pit_label = reason
+	_raise_flag(car)
 
 
 func _series_by_id(id: String) -> SeriesConfig:

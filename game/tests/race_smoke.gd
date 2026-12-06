@@ -11,8 +11,8 @@ func _run() -> int:
 	print("PITWALL SMOKE")
 	var engine := str(ProjectSettings.get_setting("physics/3d/physics_engine"))
 	print("PHYSICS ", engine)
-	Engine.time_scale = 8.0
-	Engine.max_physics_steps_per_frame = 16
+	Engine.time_scale = 2.0
+	Engine.max_physics_steps_per_frame = 8
 	var session := RaceSession.new()
 	session.configure({
 		"series_id": "open-wheel",
@@ -33,9 +33,13 @@ func _run() -> int:
 		return 1
 	print("TRACK %.0f m   cars %d   armed %s pit=%s" % [session.track.length, session.cars.size(), session.cars[0].driver_name, session.cars[0].pit_armed])
 	var t0 := Time.get_ticks_msec()
+	var crashed := false
 	while session.phase != "complete":
 		await process_frame
-		if session.race_time > 520.0 or Time.get_ticks_msec() - t0 > 180000:
+		if not crashed and session.race_time > 28.0:
+			session.force_crash(8)
+			crashed = true
+		if session.race_time > 420.0 or Time.get_ticks_msec() - t0 > 200000:
 			print("TIMEOUT sim=%.1f phase=%s" % [session.race_time, session.phase])
 			break
 	var wall := (Time.get_ticks_msec() - t0) / 1000.0
@@ -56,9 +60,9 @@ func _evaluate(session: RaceSession, engine: String, wall: float) -> int:
 		min_laps = mini(min_laps, car.laps_completed)
 		if car.id != 0:
 			wear = maxf(wear, car.wear_average())
-		print("  #%s %-12s L%d pits=%d %s wear=%.3f fuel=%.1f rec=%d phase=%s" % [
+		print("  #%s %-12s L%d pits=%d %s wear=%.3f fuel=%.1f rec=%d phase=%s %s" % [
 			car.number, car.driver_name, car.laps_completed, car.pit_count, car.compound_letter,
-			car.wear_average(), car.fuel, car.recoveries, car.phase,
+			car.wear_average(), car.fuel, car.recoveries, car.phase, car.pit_label,
 		])
 	var spread := session.lateral_spread()
 	var abs_sum := 0.0
@@ -102,6 +106,30 @@ func _evaluate(session: RaceSession, engine: String, wall: float) -> int:
 	if wear < 0.015:
 		_fail("tyre wear did not accumulate (%.4f)" % wear)
 		failed = true
+	var victim: RaceCar = session.cars[8]
+	if victim.damage.front_wing > 0.5 or not victim.damage.front_detached:
+		_fail("crash did not damage the wing (%.2f)" % victim.damage.front_wing)
+		failed = true
+	if session.debris_spawned < 1:
+		_fail("crash produced no debris")
+		failed = true
+	if not session.saw_yellow and not session.saw_sc:
+		_fail("crash did not bring out yellow or VSC (flag=%s)" % session.flag)
+		failed = true
+	if pitted.wheel_service.size() != 4:
+		_fail("crew stop has no per-wheel times")
+		failed = true
+	else:
+		for service in pitted.wheel_service:
+			if float(service) < 0.4:
+				_fail("wheel time %.2f is not a real gun cycle" % float(service))
+				failed = true
+				break
+	if session.max_speed < 80.0:
+		_fail("top speed only %.0f km/h" % (session.max_speed * 3.6))
+		failed = true
+	else:
+		print("TOP %.0f km/h" % (session.max_speed * 3.6))
 	if failed:
 		print("SMOKE FAIL")
 		return 1

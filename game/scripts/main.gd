@@ -5,6 +5,8 @@ var ui: CanvasLayer
 var cameras: Node
 var session: RaceSession
 var _demo := false
+var _crash_demo := false
+var _g2_capture := false
 var _capture_dir := ""
 var _capture_phase := 0
 var _settle := 0
@@ -45,6 +47,9 @@ func _unhandled_input(event: InputEvent) -> void:
 					cameras.cycle()
 			KEY_B:
 				_box_focus()
+			KEY_F:
+				if session != null:
+					session.force_crash(session.focus_id)
 
 
 func _start_race() -> void:
@@ -66,7 +71,9 @@ func _start_race() -> void:
 		cameras.bind(session)
 	session.race_over.connect(_on_race_over)
 	ui.show_screen("hud")
-	if _demo:
+	if _g2_capture:
+		_capture_phase = 10
+	elif _demo:
 		_capture_phase = 1
 
 
@@ -122,6 +129,15 @@ func _read_args() -> void:
 	while i < args.size():
 		if args[i] == "--demo":
 			_demo = true
+		elif args[i] == "--crash":
+			_demo = true
+			_crash_demo = true
+		elif args[i] == "--g2-capture" and i + 1 < args.size():
+			_demo = true
+			_g2_capture = true
+			_capture_phase = 10
+			i += 1
+			_capture_dir = args[i]
 		elif args[i] == "--capture" and i + 1 < args.size():
 			_demo = true
 			i += 1
@@ -130,8 +146,55 @@ func _read_args() -> void:
 
 
 func _process(_delta: float) -> void:
+	if _crash_demo and session != null and session.race_time > 4.0 and session.debris_spawned == 0:
+		session.force_crash(session.focus_id)
+	if _g2_capture and session != null and _capture_dir != "":
+		_g2_shots()
+		return
 	if not _demo or session == null or _capture_dir == "":
 		return
+
+
+func _g2_shots() -> void:
+	Engine.time_scale = 1.0
+	Engine.max_physics_steps_per_frame = 1
+	if _capture_phase == 10 and session.race_time > 2.5 and session.debris_spawned == 0:
+		session.force_crash(session.focus_id)
+		if cameras.has_method("set_mode"):
+			cameras.set_mode("chase")
+		_capture_phase = 11
+		_settle = 0
+	elif _capture_phase == 11:
+		_settle += 1
+		if _settle == 28:
+			ui.visible = false
+		elif _settle == 48:
+			_shot("pitwall-crash.png")
+		elif _settle == 52:
+			ui.visible = false
+			cameras.close_chase = true
+			cameras.set_mode("chase")
+		elif _settle == 78:
+			ui.visible = false
+			_shot("pitwall-damage.png")
+		elif _settle == 96:
+			ui.visible = true
+			var players := session.player_cars()
+			var id := 0
+			if not players.is_empty():
+				id = int(players[0].id)
+			session.debug_open_pit(id)
+			cameras.set_mode("pit")
+			_capture_phase = 12
+			_settle = 0
+	elif _capture_phase == 12:
+		_settle += 1
+		if _settle == 8:
+			ui.visible = true
+		elif _settle == 50:
+			_shot("pitwall-pitstop.png")
+		elif _settle > 70:
+			get_tree().quit()
 	if _capture_phase == 1 and session.race_time > 0.2:
 		RenderingServer.render_loop_enabled = false
 		Engine.time_scale = 20.0
