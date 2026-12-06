@@ -38,6 +38,9 @@ jobs:
           ln -sfn "$HOME/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64" "$HOME/bin/godot"
           echo "$HOME/bin" >> "$GITHUB_PATH"
 
+      - name: Import project
+        run: godot --headless --path game --import --quit
+
       - name: Headless race test
         run: godot --headless --path game -s res://tests/race_smoke.gd
 
