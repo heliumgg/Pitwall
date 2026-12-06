@@ -1,0 +1,650 @@
+class_name RaceSession
+extends Node3D
+## One race. Cars are Jolt rigid bodies; the player only calls the pitwall.
+
+signal race_over
+
+var track: Circuit
+var line: RacingLine
+var series: SeriesConfig
+var car_class: CarClassConfig
+var cars: Array = []
+var order: Array = []
+var laps: int = 10
+var seed_value: int = 1
+var race_time: float = 0.0
+var phase: String = "prestart"
+var lights: int = 0
+var lights_out: bool = false
+var rng: Mathx.Rng
+var auto_pit: bool = true
+var player_team: String = "vale"
+var on_track_overtakes: int = 0
+var lateral_samples: Array = []
+var results: Array = []
+var fastest_driver: String = ""
+var fastest_lap: float = -1.0
+var focus_id: int = 0
+var verbose: bool = false
+
+var _opts: Dictionary = {}
+var _lights_out_at: float = 3.2
+var _brain := DriverAI.new()
+var _sample_acc: float = 0.0
+var _log_acc: float = 0.0
+var _done_emitted: bool = false
+var _compounds: Dictionary = {}
+
+
+func configure(opts: Dictionary) -> void:
+	_opts = opts
+
+
+func _ready() -> void:
+	_start()
+
+
+func request_pit(car_id: int, compound_id: String) -> void:
+	if car_id < 0 or car_id >= cars.size():
+		return
+	var car: RaceCar = cars[car_id]
+	if car.retired or car.finished:
+		return
+	if car.phase == "pit-lane" or car.phase == "pit-stop" or car.phase == "pit-exit":
+		return
+	car.pit_armed = true
+	car.pit_compound_id = compound_id
+
+
+func cancel_pit(car_id: int) -> void:
+	if car_id < 0 or car_id >= cars.size():
+		return
+	var car: RaceCar = cars[car_id]
+	if car.phase == "racing" or car.phase == "grid":
+		car.pit_armed = false
+
+
+func set_pace(car_id: int, mode: String) -> void:
+	if car_id < 0 or car_id >= cars.size():
+		return
+	if mode != "push" and mode != "standard" and mode != "save":
+		return
+	cars[car_id].pace_mode = mode
+
+
+func focus_car() -> RaceCar:
+	if cars.is_empty():
+		return null
+	return cars[clampi(focus_id, 0, cars.size() - 1)]
+
+
+func player_cars() -> Array:
+	var out: Array = []
+	for car in cars:
+		if car.player:
+			out.append(car)
+	return out
+
+
+func lateral_spread() -> float:
+	var buckets := {}
+	for rec in lateral_samples:
+		var b := int(float(rec.s) / 50.0)
+		if not buckets.has(b):
+			buckets[b] = []
+		buckets[b].append(float(rec.lat))
+	var acc := 0.0
+	var n := 0
+	for key in buckets.keys():
+		var vals: Array = buckets[key]
+		if vals.size() < 12:
+			continue
+		var mean := 0.0
+		for v in vals:
+			mean += float(v)
+		mean /= float(vals.size())
+		var varc := 0.0
+		for v in vals:
+			varc += (float(v) - mean) * (float(v) - mean)
+		varc /= float(vals.size())
+		acc += sqrt(varc)
+		n += 1
+	if n == 0:
+		return 0.0
+	return acc / float(n)
+
+
+func _start() -> void:
+	var series_id := str(_opts.get("series_id", "open-wheel"))
+	series = _series_by_id(series_id)
+	if series == null or not series.available:
+		push_error("Series is not available: %s" % series_id)
+		return
+	car_class = series.car_class as CarClassConfig
+	laps = int(_opts.get("laps", series.default_laps))
+	player_team = str(_opts.get("team_id", "vale"))
+	seed_value = int(_opts.get("seed", 1))
+	if seed_value == 0:
+		seed_value = 1
+	auto_pit = bool(_opts.get("auto_pit", true))
+	verbose = bool(_opts.get("verbose", false))
+	rng = Mathx.Rng.new(seed_value)
+	for compound in series.compounds:
+		_compounds[compound.id] = compound
+	track = Circuit.build()
+	line = RacingLine.new()
+	line.build(track)
+	_build_static()
+	_build_field()
+	var instant := bool(_opts.get("instant_green", false))
+	_lights_out_at = 0.04 if instant else 2.7 + rng.f() * 0.45
+	for car in cars:
+		car.release_time = 0.0 if instant else _lights_out_at + car.release_time
+		if instant:
+			car.release_time = 0.0
+	if not _is_headless():
+		var dress = load("res://scripts/render/track_visual.gd")
+		if dress != null:
+			dress.build(self, track, series)
+		var cars_vis = load("res://scripts/render/car_visual.gd")
+		if cars_vis != null:
+			for car in cars:
+				var vis = cars_vis.new()
+				car.add_child(vis)
+				vis.build(car)
+		var sky = load("res://scripts/render/world_dress.gd")
+		if sky != null:
+			sky.build(self)
+	if _opts.has("force_pit") and not cars.is_empty():
+		request_pit(int(_opts.force_pit), str(_opts.get("force_pit_compound", "hard")))
+	if verbose:
+		print("TRACK %.0fm  samples %d  pit %.0fm  boxes %d" % [track.length, track.samples.size(), track.pit_length, track.pit_boxes.size()])
+
+
+func _physics_process(delta: float) -> void:
+	if phase == "complete" or track == null:
+		return
+	race_time += delta
+	_update_lights()
+	for car in cars:
+		_release(car)
+		if car.phase == "grid":
+			continue
+		var old_s: float = car.s
+		var old_travel: float = car.travel
+		_progress(car)
+		var ds: float = car.travel - old_travel
+		_tyres_and_fuel(car, ds, delta)
+		_pits(car, old_s, delta)
+		_stuck(car, delta)
+		if car.phase != "pit-stop" and not car.retired:
+			_brain.decide(car, track, line, cars, race_time, delta)
+	_rank()
+	_sample(delta)
+	_update_ai_pits()
+	if verbose:
+		_log_acc += delta
+		if _log_acc >= 8.0:
+			_log_acc = 0.0
+			_log_line()
+	_maybe_finish()
+
+
+func _release(car: RaceCar) -> void:
+	if car.phase != "grid":
+		return
+	if not lights_out or race_time < car.release_time:
+		return
+	car.phase = "racing"
+	car.freeze = false
+	car.lap_start = race_time
+
+
+func _progress(car: RaceCar) -> void:
+	var pos := car.global_position
+	var proj := track.project(pos.x, pos.z, car.hint)
+	var new_s := float(proj.s)
+	var prev := car.s
+	car.hint = int(proj.index)
+	car.lateral = float(proj.lateral)
+	var ds := Mathx.forward_delta(prev, new_s, track.length)
+	if ds > 25.0 or ds < -12.0:
+		ds = 0.0
+	car.travel += ds
+	if Mathx.passed_forward(prev, new_s, 0.0, track.length) and car.phase != "grid":
+		car.crossings += 1
+		if car.crossings == 1:
+			car.lap_start = race_time
+		else:
+			var lap_t := race_time - car.lap_start
+			if lap_t > 8.0:
+				car.last_lap = lap_t
+				if car.best_lap < 0.0 or lap_t < car.best_lap:
+					car.best_lap = lap_t
+			car.lap_start = race_time
+			car.laps_completed = car.crossings - 1
+			if car.laps_completed >= laps and not car.finished:
+				car.finished = true
+				car.finish_time = race_time
+	car.s = new_s
+	var bucket := int(car.travel / 10.0)
+	if bucket > car.last_stamp_bucket:
+		for b in range(car.last_stamp_bucket + 1, bucket + 1):
+			car.stamps[b] = race_time
+		car.last_stamp_bucket = bucket
+
+
+func _tyres_and_fuel(car: RaceCar, ds: float, delta: float) -> void:
+	if car.phase == "pit-stop" or car.retired:
+		return
+	var dist := maxf(0.0, ds)
+	var stress := clampf(0.3 + car.cmd_brake * 0.75 + absf(car.angular_velocity.y) * 0.35, 0.25, 1.65)
+	var steer_hint := clampf(car.angular_velocity.y, -1.0, 1.0)
+	for i in 4:
+		var side := 1.0
+		if i == 0 or i == 2:
+			side = 1.0 + maxf(steer_hint, 0.0) * 0.45
+		else:
+			side = 1.0 + maxf(-steer_hint, 0.0) * 0.45
+		car.tyre_wear[i] = minf(1.0, float(car.tyre_wear[i]) + car.wear_per_meter * dist * stress * side * car.wear_mul())
+	car.tyre_temp += (stress * 16.0 - (car.tyre_temp - 64.0) * 0.22) * delta
+	car.tyre_temp = clampf(car.tyre_temp, 35.0, 145.0)
+	var burn := (car.fuel_per_lap / track.length) * dist * car.fuel_mul() * (0.35 + 0.65 * car.cmd_throttle)
+	car.fuel = maxf(0.0, car.fuel - burn)
+	car.engine_mul = 0.22 if car.fuel <= 0.05 else 1.0
+	var target_mass := car.base_mass + car.fuel
+	if absf(car.mass - target_mass) > 0.35:
+		car.mass = target_mass
+
+
+func _pits(car: RaceCar, old_s: float, delta: float) -> void:
+	if car.retired or car.finished:
+		return
+	if car.pit_armed and car.phase == "racing" and Mathx.passed_forward(old_s, car.s, track.pit_entry_s, track.length):
+		car.phase = "pit-lane"
+		car.pit_armed = false
+	if car.phase == "pit-lane":
+		var proj := track.pit_project(car.global_position.x, car.global_position.z, car.pit_hint)
+		car.pit_hint = int(proj.index)
+		var along := float(proj.s_pit) - car.box_s_pit
+		var occupied := _box_occupied(car)
+		if not occupied and along > -6.0 and absf(car.speed) < 1.45:
+			_begin_stop(car)
+		elif not occupied and along > 8.0 and absf(car.speed) < 2.2:
+			_begin_stop(car)
+	if car.phase == "pit-stop":
+		car.pit_timer += delta
+		if car.pit_timer >= car.pit_duration:
+			_complete_stop(car)
+	if car.phase == "pit-exit" and absf(car.lateral) < track.half_width + 2.8:
+		car.phase = "racing"
+
+
+func _begin_stop(car: RaceCar) -> void:
+	car.phase = "pit-stop"
+	car.freeze = true
+	car.linear_velocity = Vector3.ZERO
+	car.angular_velocity = Vector3.ZERO
+	car.pit_timer = 0.0
+	car.pit_duration = car.pit_base * car.crew * rng.range_f(0.97, 1.06)
+	car.speed = 0.0
+
+
+func _complete_stop(car: RaceCar) -> void:
+	var next_id := car.pit_compound_id if _compounds.has(car.pit_compound_id) else "medium"
+	_apply_compound(car, next_id)
+	car.tyre_wear = [0.02, 0.02, 0.02, 0.02]
+	car.tyre_temp = 76.0
+	car.pit_count += 1
+	car.pit_completed = true
+	car.phase = "pit-exit"
+	car.freeze = false
+	car.launch_speed = 8.0
+
+
+func _box_occupied(car: RaceCar) -> bool:
+	for other in cars:
+		if other != car and other.team_index == car.team_index and other.phase == "pit-stop":
+			return true
+	return false
+
+
+func _stuck(car: RaceCar, delta: float) -> void:
+	if car.phase != "racing" or car.finished:
+		car.stuck_time = 0.0
+		return
+	var off := absf(car.lateral) > track.wall_lat + 2.5
+	if off or absf(car.speed) < 1.7:
+		car.stuck_time += delta
+	else:
+		car.stuck_time = maxf(0.0, car.stuck_time - delta * 2.0)
+	if car.stuck_time < (1.2 if off else 4.5):
+		return
+	var lat := clampf(car.lateral, -(track.half_width - 1.6), track.half_width - 1.6)
+	car.pending_recover = track.point_at(car.s, lat)
+	car.stuck_time = 0.0
+	car.recoveries += 1
+	if verbose:
+		print("RECOVER car %s (%d)" % [car.driver_name, car.recoveries])
+	if car.recoveries >= 4:
+		car.retired = true
+		car.phase = "retired"
+		car.freeze = true
+
+
+func _rank() -> void:
+	var prev := {}
+	for car in cars:
+		prev[car.id] = car.prev_travel
+	order = cars.duplicate()
+	order.sort_custom(func(a: RaceCar, b: RaceCar) -> bool:
+		if a.retired != b.retired:
+			return not a.retired
+		return a.travel > b.travel
+	)
+	for i in order.size():
+		order[i].place = i + 1
+	for i in cars.size():
+		for j in range(i + 1, cars.size()):
+			var a: RaceCar = cars[i]
+			var b: RaceCar = cars[j]
+			var a_ahead_now := a.travel > b.travel
+			var a_ahead_prev := float(prev[a.id]) > float(prev[b.id])
+			if a_ahead_now == a_ahead_prev:
+				continue
+			if a.phase == "racing" and b.phase == "racing" and not a.finished and not b.finished:
+				on_track_overtakes += 1
+	var leader: RaceCar = order[0]
+	for i in order.size():
+		var car: RaceCar = order[i]
+		if car == leader or car.retired:
+			car.gap_valid = false
+			car.gap_s = 0.0
+		else:
+			_set_gap(car, leader, true)
+		if i == 0 or car.retired:
+			car.interval_valid = false
+			car.interval_s = 0.0
+		else:
+			_set_gap(car, order[i - 1], false)
+		car.prev_travel = car.travel
+
+
+func _set_gap(car: RaceCar, ahead: RaceCar, to_leader: bool) -> void:
+	var bucket := int(car.travel / 10.0)
+	var gap := maxf(0.0, (ahead.travel - car.travel) / maxf(car.speed, 18.0))
+	if ahead.stamps.has(bucket):
+		gap = maxf(0.0, race_time - float(ahead.stamps[bucket]))
+	if to_leader:
+		car.gap_valid = true
+		car.gap_s = gap
+	else:
+		car.interval_valid = true
+		car.interval_s = gap
+
+
+func _sample(delta: float) -> void:
+	_sample_acc += delta
+	if _sample_acc < 0.25:
+		return
+	_sample_acc = 0.0
+	for car in cars:
+		if car.phase == "racing" and not car.finished:
+			lateral_samples.append({"s": car.s, "lat": car.lateral})
+
+
+func _maybe_finish() -> void:
+	if phase == "prestart":
+		return
+	for car in cars:
+		if not car.finished and not car.retired:
+			return
+	phase = "complete"
+	_build_results()
+	if not _done_emitted:
+		_done_emitted = true
+		race_over.emit()
+
+
+func _build_results() -> void:
+	var rows: Array = cars.duplicate()
+	rows.sort_custom(func(a: RaceCar, b: RaceCar) -> bool:
+		if a.retired != b.retired:
+			return not a.retired
+		if a.laps_completed != b.laps_completed:
+			return a.laps_completed > b.laps_completed
+		if a.finish_time >= 0.0 and b.finish_time >= 0.0:
+			return a.finish_time < b.finish_time
+		return a.travel > b.travel
+	)
+	results.clear()
+	fastest_lap = -1.0
+	fastest_driver = ""
+	var winner: RaceCar = rows[0]
+	for i in rows.size():
+		var car: RaceCar = rows[i]
+		if car.best_lap > 0.0 and (fastest_lap < 0.0 or car.best_lap < fastest_lap):
+			fastest_lap = car.best_lap
+			fastest_driver = car.driver_name
+		var gap_label := "LEADER"
+		if i > 0:
+			if car.retired:
+				gap_label = "DNF"
+			elif winner.finish_time >= 0.0 and car.finish_time >= 0.0 and car.laps_completed == winner.laps_completed:
+				gap_label = Mathx.format_gap(car.finish_time - winner.finish_time, true, 0)
+			elif car.laps_completed < winner.laps_completed:
+				gap_label = "+%d LAP" % (winner.laps_completed - car.laps_completed)
+			else:
+				gap_label = Mathx.format_gap(maxf(0.0, winner.travel - car.travel) / 40.0, true, 0)
+		results.append({
+			"position": i + 1,
+			"number": car.number,
+			"driver": car.driver_name,
+			"team": car.team_name,
+			"color": car.color,
+			"player": car.player,
+			"laps": car.laps_completed,
+			"gap": gap_label,
+			"best": car.best_lap,
+			"pits": car.pit_count,
+			"compound": car.compound_letter,
+			"retired": car.retired,
+		})
+
+
+func _update_lights() -> void:
+	if lights_out:
+		return
+	var marks: Array[float] = [0.35, 0.85, 1.3, 1.75, 2.2]
+	var count := 0
+	for mark in marks:
+		if race_time >= mark and race_time < _lights_out_at:
+			count += 1
+	lights = count
+	if race_time >= _lights_out_at:
+		lights_out = true
+		lights = 0
+		phase = "green"
+
+
+func _build_static() -> void:
+	var ground := StaticBody3D.new()
+	ground.name = "Ground"
+	ground.collision_layer = 1
+	ground.collision_mask = 0
+	var gshape := CollisionShape3D.new()
+	var boundary := WorldBoundaryShape3D.new()
+	boundary.plane = Plane(Vector3.UP, 0.0)
+	gshape.shape = boundary
+	ground.add_child(gshape)
+	add_child(ground)
+
+	var walls := StaticBody3D.new()
+	walls.name = "Walls"
+	walls.collision_layer = 2
+	walls.collision_mask = 0
+	var mat := PhysicsMaterial.new()
+	mat.friction = 0.35
+	mat.bounce = 0.08
+	walls.physics_material_override = mat
+	for w in track.walls:
+		var col := CollisionShape3D.new()
+		var box := BoxShape3D.new()
+		box.size = Vector3(float(w.hx) * 2.0, float(w.hy) * 2.0, float(w.hz) * 2.0)
+		col.shape = box
+		var fwd := Vector3(sin(float(w.yaw)), 0.0, cos(float(w.yaw)))
+		col.transform = Transform3D(Basis.looking_at(fwd, Vector3.UP), Vector3(float(w.x), float(w.y), float(w.z)))
+		walls.add_child(col)
+	add_child(walls)
+
+
+func _build_field() -> void:
+	var entries: Array = []
+	var team_index := 0
+	for team in series.teams:
+		var slot := 0
+		for driver in team.drivers:
+			var score: float = float(driver.pace) * float(team.car_pace) * rng.range_f(0.99, 1.01)
+			entries.append({
+				"team": team,
+				"team_index": team_index,
+				"driver": driver,
+				"slot": slot,
+				"score": score,
+			})
+			slot += 1
+		team_index += 1
+	entries.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return float(a.score) > float(b.score)
+	)
+	var chosen: Array = _opts.get("compounds", ["soft", "medium"])
+	var cycle := ["soft", "medium", "hard", "soft", "medium", "hard", "soft", "medium", "soft", "hard"]
+	var lanes := {
+		"moreau": -0.4, "varga": 1.75, "okonkwo": -1.65, "hale": 0.7,
+		"ishikawa": -2.05, "novak": 1.2, "berg": -0.95, "duarte": 2.05,
+		"costa": 0.2, "adler": -1.25,
+	}
+	for i in entries.size():
+		var entry: Dictionary = entries[i]
+		var team: TeamConfig = entry.team
+		var driver: DriverConfig = entry.driver
+		var car := RaceCar.new()
+		car.name = "Car_%s" % driver.id
+		car.add_to_group("race_car")
+		var compound_id: String = cycle[i % cycle.size()]
+		if team.id == player_team and int(entry.slot) < chosen.size():
+			compound_id = str(chosen[int(entry.slot)])
+		var h := Mathx.hash_string(driver.id)
+		var reaction := 0.0 if bool(_opts.get("instant_green", false)) else (0.05 + (1.0 - driver.consistency) * 0.2 + rng.f() * 0.32)
+		car.setup({
+			"id": i,
+			"team_index": int(entry.team_index),
+			"team_id": team.id,
+			"team_name": team.display_name,
+			"team_code": team.code,
+			"color": team.color,
+			"accent": team.accent,
+			"driver_name": driver.display_name,
+			"number": str(int(entry.team_index) * 2 + int(entry.slot) + 1),
+			"player": team.id == player_team,
+			"pace": driver.pace,
+			"aggression": driver.aggression,
+			"consistency": driver.consistency,
+			"car_pace": team.car_pace,
+			"crew": team.crew,
+			"lane_bias": float(lanes.get(driver.id, 0.0)),
+			"apex_shift": lerpf(-14.0, 14.0, float((h >> 8) % 1000) / 999.0),
+			"width_use": lerpf(0.78, 1.0, clampf((driver.pace - 0.97) / 0.03, 0.0, 1.0)),
+			"wobble_phase": float(h % 628) / 100.0,
+			"tyre_mu": car_class.tyre_mu,
+			"down_k": car_class.down_k,
+			"drag_k": car_class.drag_k,
+			"max_engine": car_class.max_engine_force,
+			"max_power": car_class.max_power_w,
+			"max_brake": car_class.max_brake_force,
+			"base_mass": car_class.mass_kg,
+			"fuel_per_lap": car_class.fuel_kg_per_lap,
+			"fuel_capacity": car_class.fuel_capacity_kg,
+			"pit_speed": series.pit_lane_speed,
+			"pit_base": car_class.pit_stop_base_sec,
+			"rng": Mathx.Rng.new(seed_value + i * 17 + 3),
+			"fuel": minf(car_class.fuel_capacity_kg, car_class.fuel_kg_per_lap * float(laps) + 8.0),
+			"release_time": reaction,
+			"phase": "grid",
+		})
+		_apply_compound(car, compound_id)
+		car.pit_compound_id = "medium" if compound_id == "soft" else ("hard" if compound_id == "medium" else "medium")
+		var slot: Dictionary = track.grid[i]
+		var box: Dictionary = track.pit_boxes[int(entry.team_index)]
+		car.box_s_pit = float(box.s_pit)
+		add_child(car)
+		var fwd := Vector3(float(slot.tx), 0.0, float(slot.tz))
+		car.global_transform = Transform3D(Basis.looking_at(fwd, Vector3.UP), Vector3(float(slot.x), 0.46, float(slot.z)))
+		var proj := track.project(car.global_position.x, car.global_position.z, 0)
+		car.s = float(proj.s)
+		car.lateral = float(proj.lateral)
+		car.hint = int(proj.index)
+		car.travel = car.s
+		car.prev_travel = car.s
+		if team.id == player_team and focus_id == 0 and int(entry.slot) == 0:
+			focus_id = car.id
+		cars.append(car)
+	_ai_plan()
+
+
+func _ai_plan() -> void:
+	if not auto_pit:
+		return
+	for car in cars:
+		if car.player:
+			continue
+		var stop_lap := 4
+		if car.compound_id == "soft":
+			stop_lap = maxi(2, int(round(float(laps) * 0.42)))
+		elif car.compound_id == "medium":
+			stop_lap = maxi(3, int(round(float(laps) * 0.62)))
+		else:
+			stop_lap = maxi(4, int(round(float(laps) * 0.8)))
+		car.set_meta("stop_lap", stop_lap)
+
+
+func _update_ai_pits() -> void:
+	if not auto_pit or phase != "green":
+		return
+	for car in cars:
+		if car.player or car.pit_armed or car.finished or car.retired:
+			continue
+		if car.phase != "racing":
+			continue
+		if car.laps_completed >= laps - 1:
+			continue
+		var stop_lap := int(car.get_meta("stop_lap", 99))
+		if car.laps_completed >= stop_lap or car.wear_average() > 0.56:
+			car.pit_armed = true
+
+
+func _apply_compound(car: RaceCar, id: String) -> void:
+	var compound: CompoundConfig = _compounds.get(id, _compounds.get("medium"))
+	car.compound_id = compound.id
+	car.compound_grip = compound.grip
+	car.compound_color = compound.color
+	car.compound_letter = compound.letter
+	car.wear_per_meter = compound.wear_per_meter
+
+
+func _log_line() -> void:
+	var bits: PackedStringArray = []
+	for car in order:
+		bits.append("%s p%d L%d %s %.0fkmh lat%.1f" % [car.number, car.place, car.laps_completed, car.phase, car.speed * 3.6, car.lateral])
+	print("t=%.1f  %s" % [race_time, " | ".join(bits)])
+
+
+func _series_by_id(id: String) -> SeriesConfig:
+	for entry in SeriesCatalog.build_all():
+		if entry.id == id:
+			return entry
+	return null
+
+
+func _is_headless() -> bool:
+	return DisplayServer.get_name() == "headless"

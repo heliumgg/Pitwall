@@ -1,42 +1,74 @@
 # Pitwall
 
-You are the team principal. Ten cars race a procedural circuit, and the only thing you drive is the strategy: when to box, and onto which tyre.
+You are the team principal. Ten cars race Pitwall GP, and the only thing you drive is the strategy: when to box, and onto which tyre.
 
-Milestone 1 is a single open-wheel sprint. Endurance and GT are in the series data and locked on the start screen, so a later milestone can turn them on without a new structure.
+The game is a native **Godot 4.7** project in `game/`. It uses **Jolt** for 3D physics and exports to a Windows executable. The previous browser prototype is kept, unchanged in behaviour, under `web-prototype/` as the reference for later milestones.
 
-## Run
+Open Wheel (the F1-style sprint) is unlocked. Endurance and GT are in the series data and locked on the start screen.
 
-```bash
-npm install
-npm run dev
-```
+## Play
 
-Open the URL Vite prints (the dev server in this project uses port 8734).
+Install [Godot 4.7.2](https://godotengine.org/download/archive/4.7.2-stable/) (the standard build, not .NET). Jolt ships with that editor.
 
 ```bash
-npm run build   # static site in dist/
-npm run preview # serve that build
-npm test        # headless 4-lap race: everyone finishes, pits happen, gaps stay in order
+godot --path game
 ```
 
-`dist/` is a static site (`base: "./"`). Any static file host can serve it. No server, no account, no asset download at runtime.
+Or open `game/project.godot` from the editor. The window is 1600×900.
 
-To put that folder on a public link without a new account: open [Netlify Drop](https://app.netlify.com/drop) and drag `dist/` onto the page. It deploys anonymously. If you already have GitHub, GitHub Pages from `dist/` is the durable version. Don't use a host that asks you to create an account or enter a card.
+On the start screen pick a team, a distance (6, 10 or 15 laps) and the starting tyre for each of your two cars. During the race:
 
-A short race is the 6-lap button. 1× / 2× / 4× / Pause sit in the top bar. Space pauses, 1 / 2 / 4 set the sim speed, C cycles cameras, and S / M / H calls a stop for the car you are watching if it is yours. F, or the Force crash button, throws that car at the wall. Drag the feed to orbit the chase camera. `?crash=1` does the same after the start.
+| Key | Action |
+| --- | --- |
+| 1 / 2 / 4 | Simulation speed |
+| Space | Pause |
+| C | Cycle the monitor: TV, chase, onboard, helicopter, pit |
+| B | Box or cancel the car you are watching, if it is yours |
 
-## Design
+The timing tower is on the right. Click a row to put that car on the monitor. Your two cars have tyre wear, temperature, fuel, a pace mode (Push / Std / Save) and a Box command. Pick the next compound, then Box. Cancel withdraws the call before the car commits to the pit lane.
 
-The race is a fixed-step Rapier world. Each car is a dynamic rigid body with a friction-circle tyre model. Roll and pitch are free. Between hits the car is held flat; a hard contact marks it loose so the impact can spin or tip it. Impulse and where it lands on the car spend health on the front wing, rear wing, floor, suspension, and punctures, and that changes grip, drag, downforce, and steering pull. A broken wing becomes a debris body. Debris or a stopped car brings out yellow, then the safety car. A car that stays in the wall or upside down retires. `New front wing` adds 5.2s to the stop and puts the wing back.
+A stop is basic in this build: the car drives the pit lane, stops at its box, the compound changes, and it rejoins. The crew timeline is the next milestone.
 
-The circuit is a filleted loop (`src/game/track/circuit.ts`) with a pit lane, boxes, and a racing line baked from curvature. Drivers are pure pursuit plus a short overtake and defend. Tyre compounds change grip and wear per wheel; fuel mass is on the body and burns off, so the car is quicker late. A "box this lap" call diverts the car through the pit lane under a speed limit, holds it for a crew time, and puts it back in traffic.
+## Test
 
-Series, classes, compounds, and teams live in `src/game/config/series.ts`. Open Wheel is the only `available` series. Endurance already carries refuelling, stints, multiple classes, and night as flags. GT is a single heavier class. The car factory switches on `archetype`, and today every archetype still builds the open-wheel shape.
+From the repo root, with Godot 4.7.2 on `PATH`:
 
-## What is rough
+```bash
+godot --headless --path game -s res://tests/race_smoke.gd
+```
 
-Most laps are clean. A car beached once, with the tub still intact, is pointed at the track and sent off slowly. The second time, or if it is inverted, it retires. Pit-lane bumps at pit speed are not crashes. The AI still lifts instead of sending a late lunge.
+The script runs a 3-lap race at high simulation speed and exits 0 only if:
 
-## Next
+- the physics engine is Jolt
+- the circuit is about 2.4 km
+- every car completes the race (at least 8 must; the run expects all 10)
+- cars pass each other
+- lateral positions are spread across the track, not stacked on one line
+- the armed car finishes a pit stop, changes compound, and rejoins
+- tyre wear accumulates
 
-The stop is a crew timeline in the garage: marks, jacks, four guns, an optional front wing, then the light. A slow gun or a cross-threaded nut holds that corner. An unsafe release into the fast lane is a time penalty or a drive-through, and it shows on the tower. Stack both cars and the second one waits. A safety car is a cheap stop, and the other teams take it. The feed has a graphics setting (Low, Medium, High). A radar strip shows the chance of rain each lap. When it arrives the track goes dark, the racing line dries first, and the green and blue tyres are the ones that work. Endurance and GT stay data.
+## Export a Windows build
+
+Install the 4.7.2 export templates into Godot's template folder (`4.7.2.stable`). Then:
+
+```bash
+mkdir -p game/build/windows
+godot --headless --path game --export-release "Windows Desktop" game/build/windows/Pitwall.exe
+```
+
+`game/export_presets.cfg` embeds the `.pck` in the executable. Zip `Pitwall.exe` to ship it.
+
+GitHub Actions (`.github/workflows/windows.yml`) downloads Godot and the templates, runs the headless test, exports the exe, and uploads `Pitwall-windows.zip`. A tag (`v*`) or a manual run also publishes that zip on a GitHub Release.
+
+## Layout
+
+| Path | What it is |
+| --- | --- |
+| `game/` | Godot project. Autoloads hold the series catalog and the race setup. The circuit, cars, and UI are built in code. |
+| `game/scripts/config/` | `SeriesConfig` and the related resources. Open Wheel is available. Endurance and GT are locked. |
+| `game/scripts/sim/` | Race session, raycast cars, and the racing-line AI. |
+| `web-prototype/` | The Vite + Three.js + Rapier prototype. `cd web-prototype && npm install && npm run dev` |
+
+## What this build does not do yet
+
+Roll and pitch are locked so a hit shoves and spins a car without flipping the field. Body deformation, detachable panels, the crew pit-stop timeline, weather, and the endurance/GT rules are later milestones. See the notes at the end of the latest change for the G2 and G3 plan.

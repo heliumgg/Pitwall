@@ -1,0 +1,83 @@
+name: Godot Windows
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: godot-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-export:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Godot runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends unzip libx11-6 libxcursor1 libxinerama1 libxrandr2 libxi6 libgl1 libfontconfig1
+
+      - name: Download Godot 4.7.2 and Windows export templates
+        run: |
+          set -euo pipefail
+          GODOT_VERSION="4.7.2"
+          mkdir -p "$HOME/godot" "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          curl -fsSL -o /tmp/godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          unzip -o /tmp/godot.zip -d "$HOME/godot"
+          curl -fsSL -o /tmp/templates.tpz "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+          unzip -o /tmp/templates.tpz -d /tmp/godot-templates
+          mv /tmp/godot-templates/templates/* "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable/"
+          mkdir -p "$HOME/bin"
+          ln -sfn "$HOME/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64" "$HOME/bin/godot"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Headless race test
+        run: godot --headless --path game -s res://tests/race_smoke.gd
+
+      - name: Export Windows executable
+        run: |
+          set -euo pipefail
+          mkdir -p game/build/windows
+          godot --headless --path game --export-release "Windows Desktop" "$PWD/game/build/windows/Pitwall.exe"
+          if [[ ! -f game/build/windows/Pitwall.exe ]]; then
+            echo "Export did not produce Pitwall.exe" >&2
+            ls -la game/build/windows || true
+            exit 1
+          fi
+          # The preset embeds the pck. Zip the exe and any sibling pack just in case.
+          cd game/build/windows
+          zip -r "$GITHUB_WORKSPACE/Pitwall-windows.zip" . -x '*.zip'
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Pitwall-windows
+          path: Pitwall-windows.zip
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TAG="build-${{ github.run_number }}"
+            TITLE="Pitwall build ${{ github.run_number }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            TITLE="Pitwall ${GITHUB_REF_NAME}"
+          fi
+          NOTES="Windows desktop build of Pitwall (Godot 4.7, Jolt). The pack is embedded in Pitwall.exe."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" Pitwall-windows.zip --clobber
+          else
+            gh release create "$TAG" Pitwall-windows.zip --title "$TITLE" --notes "$NOTES"
+          fi

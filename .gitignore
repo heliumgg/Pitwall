@@ -22,3 +22,9 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Godot
+game/.godot/
+game/build/
+*.translation
+.godot/
