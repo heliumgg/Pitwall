@@ -25,10 +25,13 @@ On the start screen pick a team, a distance (6, 10 or 15 laps) and the starting 
 | C | Cycle the monitor: TV, chase, onboard, helicopter, pit |
 | B | Box or cancel the car you are watching, if it is yours |
 | F | Force a crash on the car you are watching (debug) |
+| R | Toggle rain on the live race (debug) |
 
 The timing tower is on the right. Click a row to put that car on the monitor. Your two cars have tyre wear, temperature, fuel, a pace mode (Push / Std / Save) and a Box command. Pick the next compound, then Box. Cancel withdraws the call before the car commits to the pit lane. A wing toggle adds a front-wing change to the next stop.
 
-Launch with `--crash` to throw the watched car into the wall a few seconds after the start.
+On the start screen, set the weather to dry, changeable, or wet. A changeable race of six laps or more gets a shower. The radar strip is the per-lap forecast. The racing line dries first. Slicks fade in the wet, intermediates like a damp track, and wets like standing water. Teams gamble on different laps and use a safety-car window for a cheap stop.
+
+Launch with `--crash` to throw the watched car into the wall a few seconds after the start, or `--rain` to start in the wet.
 
 A stop follows the crew timeline: marks, jacks, four wheel guns, an optional front wing, and the release light. The pit monitor and the car card show the phase, the stationary time, and a time for each wheel. Crew skill, a slow gun, a cross-thread, an unsafe release, and a double-stack wait all change the stop. Under a safety car the stop is shorter.
 
@@ -50,6 +53,7 @@ The script runs a 3-lap race at high simulation speed and exits 0 only if:
 - the armed car finishes a pit stop, changes compound, rejoins, and records a time for each wheel gun
 - a forced crash damages a wing, throws debris, and brings out a yellow or a virtual safety car
 - a car reaches an open-wheel straight-line speed
+- rain wets the track, a car takes an intermediate or a wet, and a car returns to a slick as it dries
 - tyre wear accumulates
 
 ## Export a Windows build
@@ -76,4 +80,4 @@ GitHub Actions (`.github/workflows/windows.yml`) downloads Godot and the templat
 
 ## What this build does not do yet
 
-Weather, and the endurance and GT rules, are later milestones. Crashes already dent the body, break wings and wheels off as debris, and can bring out a yellow or a virtual safety car. A big hit can spin or roll the car; normal driving stays upright.
+Endurance and GT rules are later milestones. Weather, crashes, and the crew stop are in this build. A big hit can spin or roll a car; normal driving stays upright.

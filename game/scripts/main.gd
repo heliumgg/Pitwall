@@ -7,6 +7,8 @@ var session: RaceSession
 var _demo := false
 var _crash_demo := false
 var _g2_capture := false
+var _g3_capture := false
+var _force_rain := false
 var _capture_dir := ""
 var _capture_phase := 0
 var _settle := 0
@@ -50,6 +52,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_F:
 				if session != null:
 					session.force_crash(session.focus_id)
+			KEY_R:
+				if session != null and session.weather != null:
+					session.weather.toggle()
 
 
 func _start_race() -> void:
@@ -64,6 +69,8 @@ func _start_race() -> void:
 		"seed": seed,
 		"instant_green": _demo,
 		"auto_pit": true,
+		"weather": RaceState.weather_mode,
+		"force_rain": _force_rain or RaceState.weather_mode == "wet",
 	})
 	add_child(session)
 	RaceState.session = session
@@ -73,6 +80,8 @@ func _start_race() -> void:
 	ui.show_screen("hud")
 	if _g2_capture:
 		_capture_phase = 10
+	elif _g3_capture:
+		_capture_phase = 30
 	elif _demo:
 		_capture_phase = 1
 
@@ -132,6 +141,18 @@ func _read_args() -> void:
 		elif args[i] == "--crash":
 			_demo = true
 			_crash_demo = true
+		elif args[i] == "--rain":
+			_demo = true
+			_force_rain = true
+			RaceState.weather_mode = "wet"
+		elif args[i] == "--g3-capture" and i + 1 < args.size():
+			_demo = true
+			_g3_capture = true
+			_force_rain = true
+			_capture_phase = 30
+			RaceState.weather_mode = "wet"
+			i += 1
+			_capture_dir = args[i]
 		elif args[i] == "--g2-capture" and i + 1 < args.size():
 			_demo = true
 			_g2_capture = true
@@ -148,11 +169,43 @@ func _read_args() -> void:
 func _process(_delta: float) -> void:
 	if _crash_demo and session != null and session.race_time > 4.0 and session.debris_spawned == 0:
 		session.force_crash(session.focus_id)
+	if _g3_capture and session != null and _capture_dir != "":
+		_g3_shots()
+		return
 	if _g2_capture and session != null and _capture_dir != "":
 		_g2_shots()
 		return
 	if not _demo or session == null or _capture_dir == "":
 		return
+
+
+func _g3_shots() -> void:
+	Engine.time_scale = 1.0
+	Engine.max_physics_steps_per_frame = 6
+	if _capture_phase == 30 and session.race_time > 1.5 and session.weather != null and session.weather.rain > 0.35:
+		if cameras.has_method("set_mode"):
+			cameras.set_mode("chase")
+		_capture_phase = 31
+		_settle = 0
+	elif _capture_phase == 31:
+		_settle += 1
+		if _settle == 3:
+			_shot("pitwall-desk.png")
+		elif _settle == 5:
+			ui.visible = false
+			cameras.close_chase = true
+			cameras.set_mode("tv")
+			cameras.set_mode("chase")
+		elif _settle == 8:
+			_shot("pitwall-wet.png")
+		elif _settle == 10:
+			ui.visible = true
+			cameras.close_chase = false
+			cameras.set_mode("helicopter")
+		elif _settle == 13:
+			_shot("pitwall-radar.png")
+		elif _settle > 16:
+			get_tree().quit()
 
 
 func _g2_shots() -> void:

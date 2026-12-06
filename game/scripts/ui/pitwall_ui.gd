@@ -12,6 +12,7 @@ var results_root: Control
 var series_buttons: Array[Button] = []
 var team_buttons: Array[Button] = []
 var lap_buttons: Array[Button] = []
+var weather_buttons: Array[Button] = []
 var compound_buttons: Array = []
 var start_blurb: Label
 
@@ -23,6 +24,11 @@ var speed_buttons: Array[Button] = []
 var pause_button: Button
 var car_cards: Array = []
 var selected_compound: Dictionary = {}
+var tower_panel: PanelContainer
+var cards_box: HBoxContainer
+var radar_box: HBoxContainer
+var radar_label: Label
+var radar_bars: Array[ColorRect] = []
 
 var result_list: VBoxContainer
 var result_note: Label
@@ -57,6 +63,7 @@ func show_results(rows: Array, note: String) -> void:
 
 func _process(_delta: float) -> void:
 	if hud_root.visible:
+		_fit_hud()
 		_refresh_hud()
 
 
@@ -130,6 +137,18 @@ func _build_start() -> void:
 		button.pressed.connect(_on_laps.bind(count))
 		lap_row.add_child(button)
 		lap_buttons.append(button)
+	col.add_child(_section("WEATHER"))
+	var weather_row := HBoxContainer.new()
+	weather_row.add_theme_constant_override("separation", 8)
+	col.add_child(weather_row)
+	for mode in ["dry", "changeable", "wet"]:
+		var button := Button.new()
+		button.text = mode.to_upper()
+		button.toggle_mode = true
+		button.custom_minimum_size = Vector2(150, 42)
+		button.pressed.connect(_on_weather.bind(mode))
+		weather_row.add_child(button)
+		weather_buttons.append(button)
 	col.add_child(_section("STARTING TYRES"))
 	for slot in 2:
 		var row := HBoxContainer.new()
@@ -202,6 +221,20 @@ func _build_hud() -> void:
 	cam_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	top_row.add_child(cam_label)
 
+	radar_box = HBoxContainer.new()
+	radar_box.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	radar_box.offset_left = 16
+	radar_box.offset_top = 66
+	radar_box.offset_right = -460
+	radar_box.offset_bottom = 96
+	radar_box.add_theme_constant_override("separation", 3)
+	radar_box.alignment = BoxContainer.ALIGNMENT_END
+	hud_root.add_child(radar_box)
+	radar_label = _mono_label("RADAR", 72)
+	radar_label.add_theme_font_size_override("font_size", 13)
+	radar_label.add_theme_color_override("font_color", PitwallTheme.DIM)
+	radar_box.add_child(radar_label)
+
 	var cams := HBoxContainer.new()
 	cams.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	cams.offset_left = 12
@@ -217,33 +250,38 @@ func _build_hud() -> void:
 		button.pressed.connect(_on_camera.bind(mode))
 		cams.add_child(button)
 
-	var tower := PanelContainer.new()
-	tower.mouse_filter = Control.MOUSE_FILTER_STOP
-	tower.add_theme_stylebox_override("panel", PitwallTheme.panel(Color(0.05, 0.07, 0.1, 0.9)))
-	tower.set_anchors_preset(Control.PRESET_RIGHT_WIDE)
-	tower.offset_left = -430
-	tower.offset_top = 74
-	tower.offset_right = -12
-	tower.offset_bottom = -12
-	hud_root.add_child(tower)
+	tower_panel = PanelContainer.new()
+	tower_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	tower_panel.add_theme_stylebox_override("panel", PitwallTheme.panel(Color(0.05, 0.07, 0.1, 0.9)))
+	tower_panel.set_anchors_preset(Control.PRESET_RIGHT_WIDE)
+	tower_panel.offset_left = -400
+	tower_panel.offset_top = 100
+	tower_panel.offset_right = -8
+	tower_panel.offset_bottom = -8
+	hud_root.add_child(tower_panel)
+	var tower := tower_panel
 	var tower_col := VBoxContainer.new()
+	tower_col.name = "TowerCol"
 	tower_col.add_theme_constant_override("separation", 2)
 	tower.add_child(tower_col)
-	tower_col.add_child(_tower_header())
+	var header := _tower_header()
+	header.name = "TowerHead"
+	tower_col.add_child(header)
 	for i in 10:
 		var row := _tower_row()
 		tower_col.add_child(row.panel)
 		tower_rows.append(row)
 
-	var cards := HBoxContainer.new()
-	cards.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-	cards.offset_left = 12
-	cards.offset_top = -250
-	cards.offset_right = 900
-	cards.offset_bottom = -64
-	cards.mouse_filter = Control.MOUSE_FILTER_STOP
-	cards.add_theme_constant_override("separation", 10)
-	hud_root.add_child(cards)
+	cards_box = HBoxContainer.new()
+	cards_box.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	cards_box.offset_left = 12
+	cards_box.offset_top = -292
+	cards_box.offset_right = 860
+	cards_box.offset_bottom = -58
+	cards_box.mouse_filter = Control.MOUSE_FILTER_STOP
+	cards_box.add_theme_constant_override("separation", 10)
+	hud_root.add_child(cards_box)
+	var cards := cards_box
 	for slot in 2:
 		var card := _car_card()
 		cards.add_child(card.panel)
@@ -298,6 +336,8 @@ func _refresh_start() -> void:
 			button.button_pressed = team.id == RaceState.team_id
 	for button in lap_buttons:
 		button.button_pressed = button.text == "%d LAPS" % RaceState.laps
+	for button in weather_buttons:
+		button.button_pressed = button.text == RaceState.weather_mode.to_upper()
 	for slot in compound_buttons.size():
 		var buttons: Array = compound_buttons[slot]
 		var selected := RaceState.compounds[slot]
@@ -319,6 +359,7 @@ func _refresh_hud() -> void:
 		flag = "  VSC"
 	lap_label.text = "LAP %d / %d%s" % [mini(leader_lap, session.laps), session.laps, flag]
 	clock_label.text = Mathx.format_clock(session.race_time)
+	_paint_radar(session)
 	var rig := get_tree().get_first_node_in_group("camera_rig")
 	if rig != null and rig.has_method("label"):
 		cam_label.text = rig.label()
@@ -335,6 +376,74 @@ func _refresh_hud() -> void:
 			_fill_card(car_cards[i], players[i], session)
 		else:
 			car_cards[i].panel.visible = false
+
+
+func _fit_hud() -> void:
+	var size := get_viewport().get_visible_rect().size
+	var w := size.x
+	var h := size.y
+	var tower_w := clampf(w * 0.30, 336.0, 520.0)
+	if w < 1400.0:
+		tower_w = minf(348.0, w * 0.30)
+	tower_panel.offset_left = -tower_w - 8.0
+	tower_panel.offset_top = 100.0
+	radar_box.offset_right = -tower_w - 16.0
+	var card_top := 248.0 if h < 820.0 else 300.0
+	cards_box.offset_top = -card_top
+	cards_box.offset_right = w - tower_w - 24.0
+	var content := tower_w - 36.0
+	var fixed := 22.0 + 8.0 + 26.0 + 22.0 + 22.0 + 24.0
+	var remain := maxf(120.0, content - fixed)
+	var gap_w := remain * 0.22
+	var last_w := remain * 0.24
+	var driver_w := remain - gap_w * 2.0 - last_w
+	var font := 13 if w < 1500.0 else 15
+	for row in tower_rows:
+		row.pos.custom_minimum_size.x = 22
+		row.num.custom_minimum_size.x = 26
+		row.driver.custom_minimum_size.x = driver_w
+		row.gap.custom_minimum_size.x = gap_w
+		row.interval.custom_minimum_size.x = gap_w
+		row.last.custom_minimum_size.x = last_w
+		row.tyre.custom_minimum_size.x = 22
+		row.pits.custom_minimum_size.x = 22
+		for key in ["pos", "num", "driver", "gap", "interval", "last", "tyre", "pits"]:
+			row[key].add_theme_font_size_override("font_size", font)
+	var head := tower_panel.get_node_or_null("TowerCol/TowerHead")
+	if head != null:
+		var widths := [22.0, 10.0, 26.0, driver_w, gap_w, gap_w, last_w, 22.0, 22.0]
+		var i := 0
+		for child in head.get_children():
+			if i < widths.size() and child is Control:
+				(child as Control).custom_minimum_size.x = widths[i]
+			i += 1
+
+
+func _paint_radar(session: RaceSession) -> void:
+	if session.weather == null:
+		return
+	var forecast := session.weather.forecast
+	while radar_bars.size() < forecast.size():
+		var bar := ColorRect.new()
+		bar.custom_minimum_size = Vector2(8, 4)
+		bar.size_flags_vertical = Control.SIZE_SHRINK_END
+		bar.color = Color(0.45, 0.62, 0.82)
+		radar_box.add_child(bar)
+		radar_bars.append(bar)
+	var leader_lap := 1
+	for car in session.cars:
+		leader_lap = maxi(leader_lap, car.laps_completed + 1)
+	for i in radar_bars.size():
+		var bar: ColorRect = radar_bars[i]
+		bar.visible = i < forecast.size()
+		if i >= forecast.size():
+			continue
+		var chance := forecast[i]
+		bar.custom_minimum_size = Vector2(8, maxf(3.0, chance * 22.0))
+		var now := i + 1 == leader_lap
+		bar.color = PitwallTheme.ACCENT if now else Color(0.45, 0.62, 0.82).lerp(Color(0.55, 0.7, 0.9), chance)
+	var wet_pct := int(round(session.weather.wetness * 100.0))
+	radar_label.text = "RADAR  %d%%" % wet_pct if session.weather.rain > 0.12 else "RADAR"
 
 
 func _fill_tower(row: Dictionary, car: RaceCar, session: RaceSession) -> void:
@@ -357,7 +466,7 @@ func _fill_tower(row: Dictionary, car: RaceCar, session: RaceSession) -> void:
 		row.gap.text = "OUT"
 
 
-func _fill_card(card: Dictionary, car: RaceCar, _session: RaceSession) -> void:
+func _fill_card(card: Dictionary, car: RaceCar, session: RaceSession) -> void:
 	card.title.text = "%s  %s" % [car.number, car.driver_name]
 	card.team.text = "%s   P%d   %s" % [car.team_code, car.place, _phase_label(car)]
 	if car.phase == "pit-stop" and not car.wheel_service.is_empty():
@@ -366,8 +475,15 @@ func _fill_card(card: Dictionary, car: RaceCar, _session: RaceSession) -> void:
 			bits.append("%.2f" % float(service))
 		card.team.text = "%s  %s  %s" % [car.pit_label, car.pit_penalty, " ".join(bits)]
 	card.team.add_theme_color_override("font_color", car.color)
+	var desk: Dictionary = session.desk_for(car)
+	card.radio.text = str(desk.radio)
+	card.desk.text = "%s   ·   loss %.0fs   ·   %s" % [str(desk.window), float(desk.loss), str(desk.rejoin)]
 	card.fuel.text = "FUEL  %.0f kg" % car.fuel
 	card.temp.text = "TEMP  %.0f°" % car.tyre_temp
+	card.fuel_fill.anchor_right = clampf(car.fuel / maxf(car.fuel_capacity, 1.0), 0.02, 1.0)
+	var temp_t := clampf((car.tyre_temp - 35.0) / 110.0, 0.02, 1.0)
+	card.temp_fill.anchor_right = temp_t
+	card.temp_fill.color = Color(0.35, 0.6, 0.95).lerp(Color(0.9, 0.25, 0.15), temp_t)
 	card.wear_fill.anchor_right = clampf(1.0 - car.wear_average(), 0.02, 1.0)
 	card.wear_fill.color = car.compound_color
 	for i in 4:
@@ -376,6 +492,8 @@ func _fill_card(card: Dictionary, car: RaceCar, _session: RaceSession) -> void:
 	for mode in ["push", "standard", "save"]:
 		card.pace[mode].button_pressed = car.pace_mode == mode
 	card.box.text = "CANCEL" if car.pit_armed else "BOX"
+	card.stack.button_pressed = car.stack_ok
+	card.stack.text = "STACKED" if car.stack_ok else "STACK"
 	var choice := str(selected_compound.get(car.id, car.pit_compound_id))
 	for id in card.tyres.keys():
 		card.tyres[id].button_pressed = id == choice
@@ -408,6 +526,11 @@ func _on_series(id: String) -> void:
 
 func _on_team(id: String) -> void:
 	RaceState.select_team(id)
+	_refresh_start()
+
+
+func _on_weather(mode: String) -> void:
+	RaceState.select_weather(mode)
 	_refresh_start()
 
 
@@ -525,16 +648,21 @@ func _cell(row: HBoxContainer, width: float) -> Label:
 
 func _car_card() -> Dictionary:
 	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(420, 176)
+	panel.custom_minimum_size = Vector2(360, 214)
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	panel.add_theme_stylebox_override("panel", PitwallTheme.panel(Color(0.05, 0.07, 0.1, 0.92)))
 	var col := VBoxContainer.new()
 	col.add_theme_constant_override("separation", 4)
 	panel.add_child(col)
 	var card := {"panel": panel, "pace": {}, "tyres": {}, "wheels": []}
-	card.title = _title("", 22)
+	card.title = _title("", 20)
 	col.add_child(card.title)
 	card.team = Label.new()
 	col.add_child(card.team)
+	card.radio = Label.new()
+	card.radio.add_theme_color_override("font_color", PitwallTheme.ACCENT)
+	card.radio.add_theme_font_size_override("font_size", 15)
+	col.add_child(card.radio)
 	var wear_bg := ColorRect.new()
 	wear_bg.custom_minimum_size = Vector2(0, 8)
 	wear_bg.color = Color(1, 1, 1, 0.08)
@@ -565,6 +693,17 @@ func _car_card() -> Dictionary:
 	card.temp = Label.new()
 	stats.add_child(card.fuel)
 	stats.add_child(card.temp)
+	var meters := HBoxContainer.new()
+	meters.add_theme_constant_override("separation", 6)
+	col.add_child(meters)
+	card.fuel_fill = _meter(meters, Color(0.92, 0.55, 0.18))
+	card.temp_fill = _meter(meters, Color(0.9, 0.25, 0.15))
+	card.desk = Label.new()
+	card.desk.add_theme_font_size_override("font_size", 13)
+	card.desk.add_theme_color_override("font_color", PitwallTheme.DIM)
+	if mono != null:
+		card.desk.add_theme_font_override("font", mono)
+	col.add_child(card.desk)
 	var pace_row := HBoxContainer.new()
 	pace_row.add_theme_constant_override("separation", 4)
 	col.add_child(pace_row)
@@ -600,7 +739,27 @@ func _car_card() -> Dictionary:
 	wing.pressed.connect(_toggle_wing.bind(card))
 	tyre_row.add_child(wing)
 	card.wing = wing
+	var stack := Button.new()
+	stack.text = "STACK"
+	stack.toggle_mode = true
+	stack.custom_minimum_size = Vector2(78, 28)
+	stack.pressed.connect(_toggle_stack.bind(card))
+	tyre_row.add_child(stack)
+	card.stack = stack
 	return card
+
+
+func _meter(row: HBoxContainer, color: Color) -> ColorRect:
+	var bg := ColorRect.new()
+	bg.custom_minimum_size = Vector2(0, 6)
+	bg.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bg.color = Color(1, 1, 1, 0.08)
+	row.add_child(bg)
+	var fill := ColorRect.new()
+	fill.set_anchors_preset(Control.PRESET_FULL_RECT)
+	fill.color = color
+	bg.add_child(fill)
+	return fill
 
 
 func _card_car(card: Dictionary) -> RaceCar:
@@ -624,6 +783,12 @@ func _pick_tyre(card: Dictionary, id: String) -> void:
 	var car := _card_car(card)
 	if car != null:
 		selected_compound[car.id] = id
+
+
+func _toggle_stack(card: Dictionary) -> void:
+	var car := _card_car(card)
+	if car != null and car.phase != "pit-stop":
+		car.stack_ok = not car.stack_ok
 
 
 func _toggle_wing(card: Dictionary) -> void:

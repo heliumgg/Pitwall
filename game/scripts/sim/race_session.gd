@@ -27,6 +27,9 @@ var debris: Array = []
 var debris_spawned: int = 0
 var saw_yellow := false
 var saw_sc := false
+var saw_wet_tyre := false
+var saw_slick_return := false
+var weather: Weather
 var _pair_leader: Dictionary = {}
 var _incident_until: float = 0.0
 var _clear_since: float = 0.0
@@ -144,6 +147,11 @@ func _start() -> void:
 	track = Circuit.build()
 	line = RacingLine.new()
 	line.build(track)
+	weather = Weather.new()
+	var preset: Array = _opts.get("forecast", [])
+	weather.setup(laps, seed_value, str(_opts.get("weather", "changeable")), preset, track.length)
+	if bool(_opts.get("force_rain", false)):
+		weather.force_on()
 	_build_static()
 	_build_field()
 	var instant := bool(_opts.get("instant_green", false))
@@ -165,6 +173,11 @@ func _start() -> void:
 		var sky = load("res://scripts/render/world_dress.gd")
 		if sky != null:
 			sky.build(self)
+		var sky_view := Node.new()
+		sky_view.set_script(load("res://scripts/render/weather_view.gd"))
+		sky_view.name = "WeatherView"
+		add_child(sky_view)
+		sky_view.bind(self)
 	if _opts.has("force_pit") and not cars.is_empty():
 		request_pit(int(_opts.force_pit), str(_opts.get("force_pit_compound", "hard")))
 	if verbose:
@@ -177,6 +190,7 @@ func _physics_process(delta: float) -> void:
 	race_time += delta
 	_update_lights()
 	_flags(delta)
+	_tick_weather(delta)
 	for car in cars:
 		_release(car)
 		_consume_hits(car)
@@ -201,6 +215,7 @@ func _physics_process(delta: float) -> void:
 		var old_travel: float = car.travel
 		_progress(car)
 		var ds: float = car.travel - old_travel
+		car.local_wet = weather.local_at(car.s, car.lateral) if weather != null else 0.0
 		_tyres_and_fuel(car, ds, delta)
 		_pits(car, old_s, delta)
 		_stuck(car, delta)
@@ -277,6 +292,19 @@ func _tyres_and_fuel(car: RaceCar, ds: float, delta: float) -> void:
 			side = 1.0 + maxf(-steer_hint, 0.0) * 0.45
 		car.tyre_wear[i] = minf(1.0, float(car.tyre_wear[i]) + car.wear_per_meter * dist * stress * side * car.wear_mul())
 	car.tyre_temp += (stress * 16.0 - (car.tyre_temp - 64.0) * 0.22) * delta
+	var wet := car.local_wet
+	if car.compound_id == "intermediate" and wet < 0.28:
+		car.tyre_temp += (1.0 - wet / 0.28) * 18.0 * delta
+		for i in 4:
+			car.tyre_wear[i] = minf(1.0, float(car.tyre_wear[i]) + car.wear_per_meter * dist * 0.65)
+	elif car.compound_id == "wet" and wet < 0.42:
+		car.tyre_temp += (1.0 - wet / 0.42) * 12.0 * delta
+		for i in 4:
+			car.tyre_wear[i] = minf(1.0, float(car.tyre_wear[i]) + car.wear_per_meter * dist * 0.4)
+	elif _slick(car.compound_id) and wet > 0.3:
+		car.tyre_temp -= 10.0 * wet * delta
+		for i in 4:
+			car.tyre_wear[i] = minf(1.0, float(car.tyre_wear[i]) + car.wear_per_meter * dist * wet * 0.5)
 	car.tyre_temp = clampf(car.tyre_temp, 35.0, 145.0)
 	var burn := (car.fuel_per_lap / track.length) * dist * car.fuel_mul() * (0.35 + 0.65 * car.cmd_throttle)
 	car.fuel = maxf(0.0, car.fuel - burn)
@@ -711,20 +739,182 @@ func _update_ai_pits() -> void:
 			continue
 		if car.phase != "racing":
 			continue
+		if _consider_weather(car):
+			continue
 		if car.laps_completed >= laps - 1:
+			continue
+		if _consider_cheap_stop(car):
 			continue
 		var stop_lap := int(car.get_meta("stop_lap", 99))
 		if car.laps_completed >= stop_lap or car.wear_average() > 0.56:
 			car.pit_armed = true
 
 
+func _tick_weather(delta: float) -> void:
+	if weather == null:
+		return
+	var on_line := 0
+	var leader_laps := 0
+	for car in cars:
+		if car.phase == "racing" and absf(car.lateral) < 1.55:
+			on_line += 1
+		leader_laps = maxi(leader_laps, car.laps_completed)
+	weather.tick(delta, leader_laps, on_line)
+
+
+func _slick(id: String) -> bool:
+	return id == "soft" or id == "medium" or id == "hard"
+
+
+func _can_reach_entry(car: RaceCar) -> bool:
+	var to_entry := Mathx.forward_dist(car.s, track.pit_entry_s, track.length)
+	return to_entry > 70.0 and to_entry < track.length * 0.92
+
+
+func _consider_weather(car: RaceCar) -> bool:
+	if weather == null or not _can_reach_entry(car):
+		return false
+	var local := weather.section_wet(car.s)
+	var slick := _slick(car.compound_id)
+	var gamble := 0.06 if car.team_index % 2 == 0 else 0.0
+	var inter_at := 0.28 + float(car.team_index) * 0.045 - gamble
+	var wet_at := 0.66 + float(car.team_index) * 0.03
+	var rival := false
+	for other in cars:
+		if other == car or other.place > car.place:
+			continue
+		if other.compound_id == "intermediate" or other.compound_id == "wet":
+			rival = true
+		elif other.pit_armed and (other.pit_compound_id == "intermediate" or other.pit_compound_id == "wet"):
+			rival = true
+	if rival:
+		inter_at -= 0.08
+	var next := ""
+	var next_index := mini(weather.forecast.size() - 1, car.laps_completed + 1)
+	var next_chance := weather.forecast[next_index] if next_index >= 0 else 0.0
+	if slick and local > wet_at:
+		next = "wet"
+	elif slick and local > inter_at:
+		next = "intermediate"
+	elif slick and car.team_index % 2 == 0 and next_chance > 0.55 and local > 0.06 and car.laps_completed >= 1:
+		next = "intermediate"
+	elif car.compound_id == "intermediate" and local > wet_at:
+		next = "wet"
+	elif not slick and local < 0.14 and weather.rain < 0.18:
+		next = "medium"
+	if next == "" or next == car.compound_id:
+		return false
+	car.pit_armed = true
+	car.pit_compound_id = next
+	if next == "intermediate" or next == "wet":
+		saw_wet_tyre = true
+	elif not _slick(car.compound_id):
+		saw_slick_return = true
+	return true
+
+
+func _consider_cheap_stop(car: RaceCar) -> bool:
+	if flag != "sc" and flag != "yellow":
+		return false
+	if car.laps_completed < 1 or car.wear_average() < 0.36:
+		return false
+	if not _can_reach_entry(car):
+		return false
+	var next := car.pit_compound_id
+	if car.local_wet > 0.66:
+		next = "wet"
+	elif car.local_wet > 0.3:
+		next = "intermediate"
+	car.pit_armed = true
+	car.pit_compound_id = next
+	return true
+
+
+func desk_for(car: RaceCar) -> Dictionary:
+	var wet := car.local_wet
+	var wear := car.wear_average()
+	var per_lap := car.wear_per_meter * track.length * 0.85
+	var remain := maxf(0.0, 0.55 - wear) / maxf(per_lap, 0.001)
+	var window := "Window L%d–L%d" % [car.laps_completed + 1 + int(remain), car.laps_completed + 2 + int(remain)]
+	if flag == "sc" or flag == "yellow":
+		window = "SC window · cheap stop"
+	elif wet > 0.3 and _slick(car.compound_id):
+		window = "Window now · rain"
+	elif not _slick(car.compound_id) and wet < 0.16:
+		window = "Drying · slicks next"
+	var stop := car.pit_base * (0.86 if flag == "sc" or flag == "yellow" else 1.0)
+	if car.repair_wing:
+		stop += 5.2
+	var lane := track.pit_length / maxf(car.pit_speed, 8.0)
+	var racing := track.pit_length / maxf(absf(car.speed), 45.0)
+	var loss := maxf(14.0, lane + stop - racing)
+	return {
+		"radio": _radio(car),
+		"window": window,
+		"loss": loss,
+		"rejoin": _rejoin_text(car, loss),
+	}
+
+
+func _radio(car: RaceCar) -> String:
+	if car.retired:
+		return "That's the car."
+	if car.phase == "pit-stop":
+		return "Stopped. Working the wheels."
+	if car.pit_armed and (car.pit_compound_id == "intermediate" or car.pit_compound_id == "wet"):
+		return "Box this lap. No grip on these."
+	if car.wear_average() > 0.55:
+		return "Tyres are gone."
+	if weather != null and weather.rain > 0.55:
+		return "Heavy rain. I can't see the apex."
+	if weather != null and weather.rain > 0.18:
+		return "It's starting to rain."
+	if car.local_wet > 0.4 and _slick(car.compound_id):
+		return "No grip. The track is wet."
+	if not _slick(car.compound_id) and car.local_wet < 0.16:
+		return "It's drying. The line is there."
+	if car.pit_armed:
+		return "Box confirmed."
+	if car.stack_ok:
+		return "Stack is on if the other car is in."
+	return "Copy. Tyres are fine."
+
+
+func _rejoin_text(car: RaceCar, loss: float) -> String:
+	var speed := maxf(absf(car.speed), 30.0)
+	var to_entry := Mathx.forward_dist(car.s, track.pit_entry_s, track.length)
+	var t := to_entry / speed + loss
+	var ahead: RaceCar = null
+	var ahead_gap := 9999.0
+	for other in cars:
+		if other == car or other.retired:
+			continue
+		var pred := fposmod(other.s + maxf(absf(other.speed), 12.0) * t, track.length)
+		var gap_m := Mathx.forward_dist(track.pit_exit_s, pred, track.length)
+		if gap_m > track.length * 0.45:
+			continue
+		var gap_t := gap_m / maxf(absf(other.speed), 12.0)
+		if gap_t < ahead_gap:
+			ahead_gap = gap_t
+			ahead = other
+	if ahead == null:
+		return "rejoin clear"
+	return "rejoin behind %s +%.1fs" % [ahead.number, ahead_gap]
+
+
 func _apply_compound(car: RaceCar, id: String) -> void:
 	var compound: CompoundConfig = _compounds.get(id, _compounds.get("medium"))
 	car.compound_id = compound.id
 	car.compound_grip = compound.grip
+	car.compound_wet = compound.wet_grip
 	car.compound_color = compound.color
 	car.compound_letter = compound.letter
 	car.wear_per_meter = compound.wear_per_meter
+	if compound.id == "intermediate" or compound.id == "wet":
+		car.used_wet = true
+		saw_wet_tyre = true
+	elif car.used_wet:
+		saw_slick_return = true
 
 
 func _log_line() -> void:

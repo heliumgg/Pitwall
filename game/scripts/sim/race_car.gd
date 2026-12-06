@@ -57,8 +57,12 @@ var rng: Mathx.Rng
 
 var compound_id: String = "medium"
 var compound_grip: float = 1.0
+var compound_wet: float = 0.66
 var compound_color: Color = Color.WHITE
 var compound_letter: String = "M"
+var local_wet: float = 0.0
+var used_wet: bool = false
+var stack_ok: bool = false
 var wear_per_meter: float = 0.00003
 var tyre_wear: Array = [0.0, 0.0, 0.0, 0.0]
 var tyre_temp: float = 72.0

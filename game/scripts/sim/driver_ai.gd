@@ -17,7 +17,8 @@ func decide(car: RaceCar, track: Circuit, line: RacingLine, cars: Array, race_ti
 		follow_pit = true
 
 	var surface := track.surface_grip(car.lateral, car.phase != "racing")
-	var mu := car.tyre_mu * car.compound_grip * car.wear_grip() * car.temp_grip() * surface * float(car.damage.modifiers().grip) * float(car.damage.modifiers().downforce)
+	var tyre := car.compound_grip * (1.0 - car.local_wet) + car.compound_wet * car.local_wet
+	var mu := car.tyre_mu * tyre * car.wear_grip() * car.temp_grip() * surface * float(car.damage.modifiers().grip) * float(car.damage.modifiers().downforce)
 	car.cmd_mu = mu
 
 	var target := _plan_speed(car, track, mu)

@@ -9,6 +9,7 @@ var series_id: String = "open-wheel"
 var team_id: String = "vale"
 var laps: int = 10
 var compounds: PackedStringArray = PackedStringArray(["soft", "medium"])
+var weather_mode: String = "changeable"
 var seed: int = 0
 var sim_speed: float = 1.0
 var paused: bool = false
@@ -31,6 +32,13 @@ func select_team(id: String) -> void:
 
 func select_laps(count: int) -> void:
 	laps = count
+	setup_changed.emit()
+
+
+func select_weather(mode: String) -> void:
+	if mode != "dry" and mode != "changeable" and mode != "wet":
+		return
+	weather_mode = mode
 	setup_changed.emit()
 
 

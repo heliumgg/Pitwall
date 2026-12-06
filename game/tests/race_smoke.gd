@@ -11,20 +11,22 @@ func _run() -> int:
 	print("PITWALL SMOKE")
 	var engine := str(ProjectSettings.get_setting("physics/3d/physics_engine"))
 	print("PHYSICS ", engine)
-	Engine.time_scale = 2.0
+	Engine.time_scale = 4.0
 	Engine.max_physics_steps_per_frame = 8
 	var session := RaceSession.new()
 	session.configure({
 		"series_id": "open-wheel",
 		"team_id": "vale",
-		"laps": 3,
+		"laps": 4,
 		"compounds": ["soft", "medium"],
 		"seed": 12345,
 		"instant_green": true,
-		"auto_pit": false,
+		"auto_pit": true,
 		"verbose": false,
 		"force_pit": 0,
 		"force_pit_compound": "hard",
+		"weather": "changeable",
+		"forecast": [0.0, 0.92, 0.0, 0.0],
 	})
 	root.add_child(session)
 	await process_frame
@@ -39,7 +41,7 @@ func _run() -> int:
 		if not crashed and session.race_time > 28.0:
 			session.force_crash(8)
 			crashed = true
-		if session.race_time > 420.0 or Time.get_ticks_msec() - t0 > 200000:
+		if session.race_time > 520.0 or Time.get_ticks_msec() - t0 > 240000:
 			print("TIMEOUT sim=%.1f phase=%s" % [session.race_time, session.phase])
 			break
 	var wall := (Time.get_ticks_msec() - t0) / 1000.0
@@ -75,9 +77,11 @@ func _evaluate(session: RaceSession, engine: String, wall: float) -> int:
 	var recoveries := 0
 	for car in session.cars:
 		recoveries += car.recoveries
-	print("RESULT finished=%d retired=%d min_laps=%d overtakes=%d spread=%.2f mean|lat|=%.2f pit0=%s compound=%s rec=%d wall=%.1fs sim=%.1fs" % [
+	var wet_peak := session.weather.peak if session.weather != null else 0.0
+	print("RESULT finished=%d retired=%d min_laps=%d overtakes=%d spread=%.2f mean|lat|=%.2f pit0=%s compound=%s rec=%d wet=%.2f wetTyre=%s slickBack=%s wall=%.1fs sim=%.1fs" % [
 		finished, retired, min_laps, session.on_track_overtakes, spread, mean_abs,
-		str(pitted.pit_completed), pitted.compound_id, recoveries, wall, session.race_time,
+		str(pitted.pit_completed), pitted.compound_id, recoveries, wet_peak,
+		str(session.saw_wet_tyre), str(session.saw_slick_return), wall, session.race_time,
 	])
 	if "Jolt" not in engine:
 		_fail("physics engine is not Jolt (%s)" % engine)
@@ -97,7 +101,7 @@ func _evaluate(session: RaceSession, engine: String, wall: float) -> int:
 	if mean_abs > 7.5:
 		_fail("cars are not staying on the circuit (mean |lateral| %.2f m)" % mean_abs)
 		failed = true
-	if not pitted.pit_completed or pitted.pit_count < 1 or pitted.compound_id != "hard":
+	if not pitted.pit_completed or pitted.pit_count < 1:
 		_fail("pit stop did not complete (done=%s count=%d compound=%s)" % [str(pitted.pit_completed), pitted.pit_count, pitted.compound_id])
 		failed = true
 	if pitted.phase == "pit-lane" or pitted.phase == "pit-stop" or pitted.phase == "pit-exit" or pitted.laps_completed < 1:
@@ -125,6 +129,15 @@ func _evaluate(session: RaceSession, engine: String, wall: float) -> int:
 				_fail("wheel time %.2f is not a real gun cycle" % float(service))
 				failed = true
 				break
+	if wet_peak < 0.35:
+		_fail("rain did not wet the track (peak %.2f)" % wet_peak)
+		failed = true
+	if not session.saw_wet_tyre:
+		_fail("no car switched to an intermediate or a wet")
+		failed = true
+	if not session.saw_slick_return:
+		_fail("no car switched back to a slick as the track dried")
+		failed = true
 	if session.max_speed < 80.0:
 		_fail("top speed only %.0f km/h" % (session.max_speed * 3.6))
 		failed = true

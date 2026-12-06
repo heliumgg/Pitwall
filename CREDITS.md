@@ -2,7 +2,7 @@
 
 Pitwall is drawn in code. There are no third-party models, textures, audio files, or images, and nothing in the game is an AI-generated image, texture, video, or model.
 
-Asphalt, kerbs, grass, gravel, walls, cars, garages, trees, and the grandstands are meshes and materials built at runtime. The sky is Godot's procedural sky. Crew figures, detached panels, sparks, and smoke are the same kind of runtime meshes and particles. Nothing here is a downloaded or generated asset.
+Asphalt, kerbs, grass, gravel, walls, cars, garages, trees, and the grandstands are meshes and materials built at runtime. The sky is Godot's procedural sky. Crew figures, detached panels, sparks, smoke, rain streaks, and spray are the same kind of runtime meshes and particles. Nothing here is a downloaded or generated asset.
 
 ## Fonts
 
