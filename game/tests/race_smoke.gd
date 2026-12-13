@@ -45,7 +45,16 @@ func _run() -> int:
 			print("TIMEOUT sim=%.1f phase=%s" % [session.race_time, session.phase])
 			break
 	var wall := (Time.get_ticks_msec() - t0) / 1000.0
-	return _evaluate(session, engine, wall)
+	var code := _evaluate(session, engine, wall)
+	session.queue_free()
+	if code != 0:
+		return code
+	if await _series_pass("gt") != 0:
+		return 1
+	if await _series_pass("endurance") != 0:
+		return 1
+	print("SMOKE PASS ALL")
+	return 0
 
 
 func _evaluate(session: RaceSession, engine: String, wall: float) -> int:
@@ -148,6 +157,66 @@ func _evaluate(session: RaceSession, engine: String, wall: float) -> int:
 		return 1
 	print("SMOKE PASS")
 	return 0
+
+
+func _series_pass(series_id: String) -> int:
+	print("SERIES ", series_id)
+	Engine.time_scale = 4.0
+	var laps := 2
+	var session := RaceSession.new()
+	session.configure({
+		"series_id": series_id,
+		"team_id": "vale",
+		"laps": laps,
+		"seed": 99,
+		"instant_green": true,
+		"auto_pit": series_id == "endurance",
+		"verbose": false,
+		"weather": "dry",
+		"tod": "dynamic" if series_id == "endurance" else "day",
+	})
+	root.add_child(session)
+	await process_frame
+	var t0 := Time.get_ticks_msec()
+	while session.phase != "complete":
+		await process_frame
+		if session.race_time > 420.0 or Time.get_ticks_msec() - t0 > 150000:
+			print("TIMEOUT ", series_id, " sim=%.1f" % session.race_time)
+			break
+	var failed := false
+	var finished := 0
+	var labels := {}
+	for car in session.cars:
+		labels[car.class_label] = true
+		if car.laps_completed >= laps and not car.retired:
+			finished += 1
+	if series_id == "gt":
+		for car in session.cars:
+			if car.archetype != "gt":
+				_fail("GT car built as %s" % car.archetype)
+				failed = true
+				break
+		if session.max_speed < 70.0:
+			_fail("GT top speed only %.0f km/h" % (session.max_speed * 3.6))
+			failed = true
+	else:
+		if not labels.has("HYP") or not labels.has("GT3"):
+			_fail("endurance field is missing a class")
+			failed = true
+		if not session.saw_driver_swap:
+			_fail("no endurance driver swap")
+			failed = true
+		if session.tod < 0.2:
+			_fail("night cycle stayed at %.2f" % session.tod)
+			failed = true
+	var need := 8 if series_id == "gt" else 6
+	if finished < need:
+		_fail("%s finished %d" % [series_id, finished])
+		failed = true
+	print("SERIES %s finished=%d top=%.0f tod=%.2f swap=%s" % [series_id, finished, session.max_speed * 3.6, session.tod, session.saw_driver_swap])
+	session.queue_free()
+	await process_frame
+	return 1 if failed else 0
 
 
 func _fail(message: String) -> void:

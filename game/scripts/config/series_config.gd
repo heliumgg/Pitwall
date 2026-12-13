@@ -17,5 +17,7 @@ extends Resource
 @export var night_racing: bool = false
 @export var weather: bool = false
 @export var car_class: Resource
+## Second class for a multi-class series. Endurance puts GT3 cars in here.
+@export var gt_class: Resource
 @export var compounds: Array = []
 @export var teams: Array = []

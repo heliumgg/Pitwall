@@ -13,6 +13,7 @@ var series_buttons: Array[Button] = []
 var team_buttons: Array[Button] = []
 var lap_buttons: Array[Button] = []
 var weather_buttons: Array[Button] = []
+var tod_buttons: Array[Button] = []
 var compound_buttons: Array = []
 var start_blurb: Label
 
@@ -134,9 +135,22 @@ func _build_start() -> void:
 		button.text = "%d LAPS" % count
 		button.toggle_mode = true
 		button.custom_minimum_size = Vector2(120, 42)
-		button.pressed.connect(_on_laps.bind(count))
+		button.set_meta("laps", count)
+		button.pressed.connect(_on_lap_button.bind(button))
 		lap_row.add_child(button)
 		lap_buttons.append(button)
+	col.add_child(_section("TIME OF DAY"))
+	var tod_row := HBoxContainer.new()
+	tod_row.add_theme_constant_override("separation", 8)
+	col.add_child(tod_row)
+	for mode in ["day", "dusk", "night", "dynamic"]:
+		var button := Button.new()
+		button.text = mode.to_upper()
+		button.toggle_mode = true
+		button.custom_minimum_size = Vector2(120, 42)
+		button.pressed.connect(_on_tod.bind(mode))
+		tod_row.add_child(button)
+		tod_buttons.append(button)
 	col.add_child(_section("WEATHER"))
 	var weather_row := HBoxContainer.new()
 	weather_row.add_theme_constant_override("separation", 8)
@@ -333,11 +347,22 @@ func _refresh_start() -> void:
 		var team: TeamConfig = teams[i] if i < teams.size() else null
 		button.visible = team != null
 		if team != null:
+			button.text = team.code
+			button.tooltip_text = team.display_name
+			button.add_theme_color_override("font_color", team.color)
 			button.button_pressed = team.id == RaceState.team_id
-	for button in lap_buttons:
-		button.button_pressed = button.text == "%d LAPS" % RaceState.laps
+	var lengths: PackedInt32Array = series.race_lengths if series != null else PackedInt32Array()
+	for i in lap_buttons.size():
+		var button := lap_buttons[i]
+		button.visible = i < lengths.size()
+		if i < lengths.size():
+			button.text = "%d LAPS" % int(lengths[i])
+			button.set_meta("laps", int(lengths[i]))
+			button.button_pressed = int(lengths[i]) == RaceState.laps
 	for button in weather_buttons:
 		button.button_pressed = button.text == RaceState.weather_mode.to_upper()
+	for button in tod_buttons:
+		button.button_pressed = button.text == RaceState.tod_mode.to_upper()
 	for slot in compound_buttons.size():
 		var buttons: Array = compound_buttons[slot]
 		var selected := RaceState.compounds[slot]
@@ -392,7 +417,7 @@ func _fit_hud() -> void:
 	cards_box.offset_top = -card_top
 	cards_box.offset_right = w - tower_w - 24.0
 	var content := tower_w - 36.0
-	var fixed := 22.0 + 8.0 + 26.0 + 22.0 + 22.0 + 24.0
+	var fixed := 22.0 + 8.0 + 26.0 + 22.0 + 22.0 + 32.0 + 28.0
 	var remain := maxf(120.0, content - fixed)
 	var gap_w := remain * 0.22
 	var last_w := remain * 0.24
@@ -407,11 +432,12 @@ func _fit_hud() -> void:
 		row.last.custom_minimum_size.x = last_w
 		row.tyre.custom_minimum_size.x = 22
 		row.pits.custom_minimum_size.x = 22
-		for key in ["pos", "num", "driver", "gap", "interval", "last", "tyre", "pits"]:
+		row.klass.custom_minimum_size.x = 32
+		for key in ["pos", "num", "driver", "gap", "interval", "last", "tyre", "pits", "klass"]:
 			row[key].add_theme_font_size_override("font_size", font)
 	var head := tower_panel.get_node_or_null("TowerCol/TowerHead")
 	if head != null:
-		var widths := [22.0, 10.0, 26.0, driver_w, gap_w, gap_w, last_w, 22.0, 22.0]
+		var widths := [22.0, 8.0, 26.0, driver_w, gap_w, gap_w, last_w, 22.0, 22.0, 32.0]
 		var i := 0
 		for child in head.get_children():
 			if i < widths.size() and child is Control:
@@ -462,6 +488,9 @@ func _fill_tower(row: Dictionary, car: RaceCar, session: RaceSession) -> void:
 	row.tyre.text = car.compound_letter
 	row.tyre.add_theme_color_override("font_color", car.compound_color)
 	row.pits.text = str(car.pit_count)
+	var badge := "F" if car.class_label == "F1" else ("H" if car.class_label == "HYP" else "G")
+	row.klass.text = "%s%d" % [badge, car.class_place]
+	row.klass.add_theme_color_override("font_color", Color(0.95, 0.55, 0.2) if badge == "H" else (Color(0.45, 0.75, 1.0) if badge == "G" else PitwallTheme.DIM))
 	if car.retired:
 		row.gap.text = "OUT"
 
@@ -494,6 +523,12 @@ func _fill_card(card: Dictionary, car: RaceCar, session: RaceSession) -> void:
 	card.box.text = "CANCEL" if car.pit_armed else "BOX"
 	card.stack.button_pressed = car.stack_ok
 	card.stack.text = "STACKED" if car.stack_ok else "STACK"
+	var stints := session.series != null and session.series.driver_stints
+	card.swap.visible = stints
+	card.swap.button_pressed = car.swap_driver
+	card.swap.text = "SWAP ON" if car.swap_driver else "SWAP"
+	card.stamina_fill.anchor_right = clampf(car.stamina, 0.02, 1.0)
+	card.stamina_fill.color = Color(0.35, 0.8, 0.45).lerp(Color(0.9, 0.3, 0.15), 1.0 - car.stamina)
 	var choice := str(selected_compound.get(car.id, car.pit_compound_id))
 	for id in card.tyres.keys():
 		card.tyres[id].button_pressed = id == choice
@@ -529,8 +564,18 @@ func _on_team(id: String) -> void:
 	_refresh_start()
 
 
+func _on_tod(mode: String) -> void:
+	RaceState.select_tod(mode)
+	_refresh_start()
+
+
 func _on_weather(mode: String) -> void:
 	RaceState.select_weather(mode)
+	_refresh_start()
+
+
+func _on_lap_button(button: Button) -> void:
+	RaceState.select_laps(int(button.get_meta("laps")))
 	_refresh_start()
 
 
@@ -592,7 +637,7 @@ func _spacer() -> Control:
 func _tower_header() -> HBoxContainer:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 6)
-	for spec in [["P", 28], ["", 10], ["NO", 32], ["DRIVER", 120], ["GAP", 72], ["INT", 72], ["LAST", 78], ["TY", 28], ["ST", 28]]:
+	for spec in [["P", 22], ["", 8], ["NO", 26], ["DRIVER", 90], ["GAP", 56], ["INT", 56], ["LAST", 60], ["TY", 22], ["ST", 22], ["CL", 32]]:
 		var label := Label.new()
 		label.text = spec[0]
 		label.custom_minimum_size.x = spec[1]
@@ -622,8 +667,9 @@ func _tower_row() -> Dictionary:
 	data.gap = _cell(row, 72)
 	data.interval = _cell(row, 72)
 	data.last = _cell(row, 78)
-	data.tyre = _cell(row, 28)
-	data.pits = _cell(row, 28)
+	data.tyre = _cell(row, 22)
+	data.pits = _cell(row, 22)
+	data.klass = _cell(row, 32)
 	panel.gui_input.connect(func(event: InputEvent) -> void:
 		if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 			var session := RaceState.session as RaceSession
@@ -698,6 +744,7 @@ func _car_card() -> Dictionary:
 	col.add_child(meters)
 	card.fuel_fill = _meter(meters, Color(0.92, 0.55, 0.18))
 	card.temp_fill = _meter(meters, Color(0.9, 0.25, 0.15))
+	card.stamina_fill = _meter(meters, Color(0.35, 0.8, 0.45))
 	card.desk = Label.new()
 	card.desk.add_theme_font_size_override("font_size", 13)
 	card.desk.add_theme_color_override("font_color", PitwallTheme.DIM)
@@ -746,6 +793,13 @@ func _car_card() -> Dictionary:
 	stack.pressed.connect(_toggle_stack.bind(card))
 	tyre_row.add_child(stack)
 	card.stack = stack
+	var swap := Button.new()
+	swap.text = "SWAP"
+	swap.toggle_mode = true
+	swap.custom_minimum_size = Vector2(64, 28)
+	swap.pressed.connect(_toggle_swap.bind(card))
+	tyre_row.add_child(swap)
+	card.swap = swap
 	return card
 
 
@@ -783,6 +837,12 @@ func _pick_tyre(card: Dictionary, id: String) -> void:
 	var car := _card_car(card)
 	if car != null:
 		selected_compound[car.id] = id
+
+
+func _toggle_swap(card: Dictionary) -> void:
+	var car := _card_car(card)
+	if car != null and car.phase != "pit-stop":
+		car.swap_driver = not car.swap_driver
 
 
 func _toggle_stack(card: Dictionary) -> void:

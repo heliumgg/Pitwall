@@ -63,6 +63,16 @@ var compound_letter: String = "M"
 var local_wet: float = 0.0
 var used_wet: bool = false
 var stack_ok: bool = false
+var archetype: String = "open-wheel"
+var class_id: String = "ow-01"
+var class_label: String = "F1"
+var class_order: int = 0
+var class_place: int = 1
+var blue_flag: bool = false
+var stamina: float = 1.0
+var driver_index: int = 0
+var driver_names: PackedStringArray = PackedStringArray()
+var swap_driver: bool = false
 var wear_per_meter: float = 0.00003
 var tyre_wear: Array = [0.0, 0.0, 0.0, 0.0]
 var tyre_temp: float = 72.0
@@ -190,13 +200,16 @@ func temp_grip() -> float:
 
 
 func pace_speed_mul() -> float:
+	var base := 1.0
 	match pace_mode:
 		"push":
-			return 1.02
+			base = 1.02
 		"save":
-			return 0.965
-		_:
-			return 1.0
+			base = 0.965
+	var tired := lerpf(0.9, 1.0, clampf(stamina, 0.0, 1.0))
+	if stamina < 0.35:
+		tired *= 0.97
+	return base * tired
 
 
 func wear_mul() -> float:
@@ -363,7 +376,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		hold.y = 0.0
 		var lat_err := hold.dot(rail)
 		var v_rail := state.linear_velocity.dot(rail)
-		var pull := clampf(lat_err * 4.0 - v_rail * 4.5, -9.0, 9.0)
+		var pull := clampf(lat_err * 5.0 - v_rail * 4.5, -12.0, 12.0)
 		state.apply_central_force(rail * pull * mass)
 
 	var aim := cmd_aim - origin

@@ -10,6 +10,7 @@ var team_id: String = "vale"
 var laps: int = 10
 var compounds: PackedStringArray = PackedStringArray(["soft", "medium"])
 var weather_mode: String = "changeable"
+var tod_mode: String = "day"
 var seed: int = 0
 var sim_speed: float = 1.0
 var paused: bool = false
@@ -22,6 +23,17 @@ func select_series(id: String) -> void:
 	if series == null or not series.available:
 		return
 	series_id = id
+	if series.teams.size() > 0:
+		team_id = series.teams[0].id
+	laps = series.default_laps
+	tod_mode = "dynamic" if series.night_racing else "day"
+	setup_changed.emit()
+
+
+func select_tod(mode: String) -> void:
+	if mode != "day" and mode != "dusk" and mode != "night" and mode != "dynamic":
+		return
+	tod_mode = mode
 	setup_changed.emit()
 
 

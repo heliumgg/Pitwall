@@ -55,7 +55,7 @@ func decide(car: RaceCar, track: Circuit, line: RacingLine, cars: Array, race_ti
 		target *= 1.06
 		car.mistake_timer = maxf(0.0, car.mistake_timer - dt)
 	elif car.phase == "racing" and car.mistake_timer <= 0.0:
-		var chance := (1.0 - car.consistency) * 0.16 * dt
+		var chance := (1.0 - car.consistency) * 0.16 * dt * (2.2 if car.stamina < 0.35 else 1.0)
 		if car.rng.f() < chance:
 			car.mistake_timer = car.rng.range_f(0.4, 0.95)
 			car.mistake_side = 1.0 if car.rng.f() > 0.5 else -1.0
@@ -71,7 +71,7 @@ func decide(car: RaceCar, track: Circuit, line: RacingLine, cars: Array, race_ti
 		target = minf(target, 34.0)
 	if absf(car.lateral) > 4.5:
 		look = 6.0
-		target = minf(target, 16.0)
+		target = minf(target, 24.0)
 	car.cmd_yaw_ff = float(track.point_at(car.s + 12.0, 0.0).curvature) * maxf(car.speed, 0.0) * 0.65
 	if follow_pit:
 		look = minf(look, 14.0)
@@ -86,6 +86,9 @@ func decide(car: RaceCar, track: Circuit, line: RacingLine, cars: Array, race_ti
 	else:
 		var aim_lat := line.driver_lateral(car.s + look, car, extra)
 		var hold_lat := line.driver_lateral(car.s, car, extra * 0.65)
+		var edge := track.half_width - 1.1
+		aim_lat = clampf(aim_lat, -edge, edge)
+		hold_lat = clampf(hold_lat, -edge, edge)
 		if car.finished:
 			aim_lat = clampf(signf(track.pit_lateral) * (track.half_width - 1.4), -line.usable, line.usable)
 			hold_lat = aim_lat
@@ -195,7 +198,16 @@ func _traffic(car: RaceCar, track: Circuit, cars: Array, race_time: float, targe
 			if race_time >= car.defend_until:
 				car.defend_side = cover
 				car.defend_until = race_time + 1.3
-	if ahead != null and straight and ahead_dist < 18.0 and (target > ahead.speed + 0.45 or car.speed > ahead.speed - 0.2):
+	var lapping := ahead != null and ahead.class_order > car.class_order and ahead_dist < 28.0
+	if lapping and absf(ahead.lateral - car.lateral) > 1.8:
+		throttle_scale = maxf(throttle_scale, 0.95)
+	elif lapping and straight and absf(car.lateral) < 2.0:
+		var side := -signf(car.lateral) if absf(car.lateral) > 1.2 else (-1.0 if ahead.lateral > 0.3 else 1.0)
+		extra += side * 0.6
+		throttle_scale = maxf(throttle_scale, 0.95)
+	elif car.blue_flag:
+		extra *= 0.2
+	elif ahead != null and straight and ahead_dist < 18.0 and (target > ahead.speed + 0.45 or car.speed > ahead.speed - 0.2):
 		if race_time >= car.attack_until:
 			var side := -1.0 if ahead.lateral > 0.25 else (1.0 if ahead.lateral < -0.25 else car.lane_sign)
 			if absf(car.lateral + side * 2.8) > track.half_width - 0.4:
@@ -207,7 +219,7 @@ func _traffic(car: RaceCar, track: Circuit, cars: Array, race_time: float, targe
 		target = minf(target, ahead.speed + 0.45)
 		if ahead_dist < 4.5:
 			throttle_scale = minf(throttle_scale, 0.28)
-	if race_time < car.defend_until and car.attack_until <= race_time:
+	if race_time < car.defend_until and car.attack_until <= race_time and not car.blue_flag:
 		extra += car.defend_side * lerpf(1.15, 2.0, car.aggression)
 	return {
 		"extra": extra,

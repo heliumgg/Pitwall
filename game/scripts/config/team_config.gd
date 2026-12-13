@@ -10,3 +10,5 @@ extends Resource
 ## Multiplier on the pit stop. Lower is a sharper crew.
 @export var crew: float = 1.0
 @export var drivers: Array = []
+## Empty uses the series car. Endurance sets "hypercar" or "gt3".
+@export var race_class: String = ""

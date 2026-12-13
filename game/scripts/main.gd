@@ -8,7 +8,9 @@ var _demo := false
 var _crash_demo := false
 var _g2_capture := false
 var _g3_capture := false
+var _g4_capture := false
 var _force_rain := false
+var _g4_mark := 0
 var _capture_dir := ""
 var _capture_phase := 0
 var _settle := 0
@@ -24,7 +26,10 @@ func _ready() -> void:
 	RaceState.race_finished.connect(_on_finished_signal)
 	RaceState.setup_changed.connect(_on_menu)
 	_read_args()
-	if _demo:
+	if _g4_capture:
+		_capture_phase = 40
+		ui.show_screen("start")
+	elif _demo:
 		RaceState.seed = 7
 		RaceState.laps = 8
 		RaceState.compounds = PackedStringArray(["soft", "medium"])
@@ -55,6 +60,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_R:
 				if session != null and session.weather != null:
 					session.weather.toggle()
+			KEY_N:
+				if session != null:
+					var order := ["day", "dusk", "night", "dynamic"]
+					var i := order.find(session.tod_mode)
+					session.tod_mode = order[(i + 1) % order.size()]
 
 
 func _start_race() -> void:
@@ -71,6 +81,7 @@ func _start_race() -> void:
 		"auto_pit": true,
 		"weather": RaceState.weather_mode,
 		"force_rain": _force_rain or RaceState.weather_mode == "wet",
+		"tod": RaceState.tod_mode,
 	})
 	add_child(session)
 	RaceState.session = session
@@ -82,6 +93,8 @@ func _start_race() -> void:
 		_capture_phase = 10
 	elif _g3_capture:
 		_capture_phase = 30
+	elif _g4_capture and _capture_phase == 40:
+		_capture_phase = 41
 	elif _demo:
 		_capture_phase = 1
 
@@ -145,6 +158,32 @@ func _read_args() -> void:
 			_demo = true
 			_force_rain = true
 			RaceState.weather_mode = "wet"
+		elif args[i] == "--dusk":
+			_demo = true
+			RaceState.tod_mode = "dusk"
+		elif args[i] == "--night":
+			_demo = true
+			RaceState.tod_mode = "night"
+		elif args[i].begins_with("--series="):
+			var which := args[i].substr(9)
+			if which == "formula" or which == "open-wheel":
+				RaceState.series_id = "open-wheel"
+			elif which == "gt":
+				RaceState.series_id = "gt"
+			elif which == "endurance":
+				RaceState.series_id = "endurance"
+			var picked := SeriesDB.get_series(RaceState.series_id)
+			if picked != null:
+				RaceState.laps = picked.default_laps
+				if picked.teams.size() > 0:
+					RaceState.team_id = picked.teams[0].id
+				if RaceState.tod_mode == "day" and picked.night_racing:
+					RaceState.tod_mode = "dynamic"
+		elif args[i] == "--g4-capture" and i + 1 < args.size():
+			_g4_capture = true
+			_capture_phase = 40
+			i += 1
+			_capture_dir = args[i]
 		elif args[i] == "--g3-capture" and i + 1 < args.size():
 			_demo = true
 			_g3_capture = true
@@ -169,6 +208,9 @@ func _read_args() -> void:
 func _process(_delta: float) -> void:
 	if _crash_demo and session != null and session.race_time > 4.0 and session.debris_spawned == 0:
 		session.force_crash(session.focus_id)
+	if _g4_capture and _capture_dir != "":
+		_g4_shots()
+		return
 	if _g3_capture and session != null and _capture_dir != "":
 		_g3_shots()
 		return
@@ -177,6 +219,49 @@ func _process(_delta: float) -> void:
 		return
 	if not _demo or session == null or _capture_dir == "":
 		return
+
+
+func _g4_shots() -> void:
+	if _capture_phase == 40:
+		_settle += 1
+		if _settle == 3:
+			_shot("pitwall-series.png")
+			RaceState.series_id = "gt"
+			RaceState.tod_mode = "day"
+			RaceState.laps = 6
+			RaceState.team_id = "vale"
+			_demo = true
+			_settle = 0
+			_capture_phase = 41
+			RaceState.begin_race()
+	elif _capture_phase == 41 and session != null:
+		Engine.max_physics_steps_per_frame = 4
+		_settle += 1
+		if _settle == 3 and cameras.has_method("set_mode"):
+			cameras.set_mode("chase")
+		elif _settle == 5:
+			_shot("pitwall-gt.png")
+			_clear_session()
+			RaceState.series_id = "endurance"
+			RaceState.tod_mode = "dusk"
+			RaceState.laps = 8
+			RaceState.team_id = "vale"
+			_demo = true
+			_settle = 0
+			_g4_mark = Time.get_ticks_msec()
+			_capture_phase = 42
+			RaceState.begin_race()
+	elif _capture_phase == 42 and session != null:
+		Engine.max_physics_steps_per_frame = 4
+		var elapsed := Time.get_ticks_msec() - _g4_mark
+		if _settle == 0 and elapsed > 3500:
+			if cameras.has_method("set_mode"):
+				cameras.set_mode("helicopter")
+			ui.visible = true
+			_shot("pitwall-endurance.png")
+			_settle = 1
+		elif elapsed > 14000:
+			get_tree().quit()
 
 
 func _g3_shots() -> void:

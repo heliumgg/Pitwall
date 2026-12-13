@@ -30,6 +30,9 @@ var saw_sc := false
 var saw_wet_tyre := false
 var saw_slick_return := false
 var weather: Weather
+var tod := 0.0
+var tod_mode := "day"
+var saw_driver_swap := false
 var _pair_leader: Dictionary = {}
 var _incident_until: float = 0.0
 var _clear_since: float = 0.0
@@ -147,6 +150,7 @@ func _start() -> void:
 	track = Circuit.build()
 	line = RacingLine.new()
 	line.build(track)
+	tod_mode = str(_opts.get("tod", "day"))
 	weather = Weather.new()
 	var preset: Array = _opts.get("forecast", [])
 	weather.setup(laps, seed_value, str(_opts.get("weather", "changeable")), preset, track.length)
@@ -191,6 +195,8 @@ func _physics_process(delta: float) -> void:
 	_update_lights()
 	_flags(delta)
 	_tick_weather(delta)
+	_tick_clock(delta)
+	_blue_flags()
 	for car in cars:
 		_release(car)
 		_consume_hits(car)
@@ -216,6 +222,8 @@ func _physics_process(delta: float) -> void:
 		_progress(car)
 		var ds: float = car.travel - old_travel
 		car.local_wet = weather.local_at(car.s, car.lateral) if weather != null else 0.0
+		if series.driver_stints and car.phase == "racing":
+			car.stamina = maxf(0.0, car.stamina - delta / 80.0)
 		_tyres_and_fuel(car, ds, delta)
 		_pits(car, old_s, delta)
 		_stuck(car, delta)
@@ -356,6 +364,9 @@ func _begin_stop(car: RaceCar) -> void:
 	var under := flag == "sc" or flag == "yellow"
 	car.pit_plan = PitPlan.build(car.pit_base, car.crew, car.repair_wing, under, car.rng)
 	car.pit_duration = float(car.pit_plan.stationary)
+	if car.swap_driver:
+		car.pit_duration += 5.0
+		car.pit_plan["stationary"] = float(car.pit_plan.stationary) + 5.0
 	car.pit_label = "ON MARKS"
 	car.wheel_service = []
 	for wheel in car.pit_plan.wheels:
@@ -410,6 +421,12 @@ func _complete_stop(car: RaceCar) -> void:
 	if car.repair_wing or (not car.pit_plan.is_empty() and bool(car.pit_plan.get("wing", false))):
 		car.damage.repair_front()
 	car.repair_wing = false
+	if car.swap_driver and car.driver_names.size() > 1:
+		car.driver_index = (car.driver_index + 1) % car.driver_names.size()
+		car.driver_name = car.driver_names[car.driver_index]
+		car.stamina = 1.0
+		car.swap_driver = false
+		saw_driver_swap = true
 	car.pit_count += 1
 	car.pit_completed = true
 	car.phase = "pit-exit"
@@ -461,6 +478,13 @@ func _rank() -> void:
 	)
 	for i in order.size():
 		order[i].place = i + 1
+	var class_counts := {}
+	for car in order:
+		if car.retired:
+			continue
+		var n := int(class_counts.get(car.class_id, 0)) + 1
+		class_counts[car.class_id] = n
+		car.class_place = n
 	for i in cars.size():
 		for j in range(i + 1, cars.size()):
 			var a: RaceCar = cars[i]
@@ -651,8 +675,25 @@ func _build_field() -> void:
 		var entry: Dictionary = entries[i]
 		var team: TeamConfig = entry.team
 		var driver: DriverConfig = entry.driver
+		var spec: CarClassConfig = car_class
+		if series.multi_class and str(team.race_class) == "gt3" and series.gt_class != null:
+			spec = series.gt_class as CarClassConfig
 		var car := RaceCar.new()
 		car.name = "Car_%s" % driver.id
+		car.archetype = spec.archetype
+		car.class_id = spec.id
+		if spec.archetype == "gt":
+			car.class_label = "GT3"
+			car.class_order = 1
+		elif spec.archetype == "prototype":
+			car.class_label = "HYP"
+			car.class_order = 0
+		else:
+			car.class_label = "F1"
+			car.class_order = 0
+		for mate in team.drivers:
+			car.driver_names.append(mate.display_name)
+		car.driver_index = int(entry.slot) % maxi(car.driver_names.size(), 1)
 		car.add_to_group("race_car")
 		var compound_id: String = cycle[i % cycle.size()]
 		if team.id == player_team and int(entry.slot) < chosen.size():
@@ -679,19 +720,19 @@ func _build_field() -> void:
 			"apex_shift": lerpf(-14.0, 14.0, float((h >> 8) % 1000) / 999.0),
 			"width_use": lerpf(0.78, 1.0, clampf((driver.pace - 0.97) / 0.03, 0.0, 1.0)),
 			"wobble_phase": float(h % 628) / 100.0,
-			"tyre_mu": car_class.tyre_mu,
-			"down_k": car_class.down_k,
-			"drag_k": car_class.drag_k,
-			"max_engine": car_class.max_engine_force,
-			"max_power": car_class.max_power_w,
-			"max_brake": car_class.max_brake_force,
-			"base_mass": car_class.mass_kg,
-			"fuel_per_lap": car_class.fuel_kg_per_lap,
-			"fuel_capacity": car_class.fuel_capacity_kg,
+			"tyre_mu": spec.tyre_mu,
+			"down_k": spec.down_k,
+			"drag_k": spec.drag_k,
+			"max_engine": spec.max_engine_force,
+			"max_power": spec.max_power_w,
+			"max_brake": spec.max_brake_force,
+			"base_mass": spec.mass_kg,
+			"fuel_per_lap": spec.fuel_kg_per_lap,
+			"fuel_capacity": spec.fuel_capacity_kg,
 			"pit_speed": series.pit_lane_speed,
-			"pit_base": car_class.pit_stop_base_sec,
+			"pit_base": spec.pit_stop_base_sec,
 			"rng": Mathx.Rng.new(seed_value + i * 17 + 3),
-			"fuel": minf(car_class.fuel_capacity_kg, car_class.fuel_kg_per_lap * float(laps) + 8.0),
+			"fuel": minf(spec.fuel_capacity_kg, spec.fuel_kg_per_lap * float(laps) + 8.0),
 			"release_time": reaction,
 			"phase": "grid",
 		})
@@ -739,6 +780,10 @@ func _update_ai_pits() -> void:
 			continue
 		if car.phase != "racing":
 			continue
+		if series.driver_stints and car.stamina < 0.5 and car.laps_completed >= 1 and car.driver_names.size() > 1:
+			car.swap_driver = true
+			car.pit_armed = true
+			continue
 		if _consider_weather(car):
 			continue
 		if car.laps_completed >= laps - 1:
@@ -748,6 +793,34 @@ func _update_ai_pits() -> void:
 		var stop_lap := int(car.get_meta("stop_lap", 99))
 		if car.laps_completed >= stop_lap or car.wear_average() > 0.56:
 			car.pit_armed = true
+
+
+func _tick_clock(delta: float) -> void:
+	if tod_mode == "dusk":
+		tod = 0.48
+	elif tod_mode == "night":
+		tod = 1.0
+	elif tod_mode == "dynamic" and series.night_racing:
+		tod = clampf(race_time / 160.0, 0.0, 1.0)
+	else:
+		tod = 0.0
+
+
+func _blue_flags() -> void:
+	for car in cars:
+		car.blue_flag = false
+	if not series.multi_class:
+		return
+	for car in cars:
+		if car.retired or car.phase != "racing":
+			continue
+		for other in cars:
+			if other == car or other.retired or other.class_order >= car.class_order:
+				continue
+			var behind: float = car.travel - float(other.travel)
+			if behind > 0.0 and behind < 32.0:
+				car.blue_flag = true
+				break
 
 
 func _tick_weather(delta: float) -> void:

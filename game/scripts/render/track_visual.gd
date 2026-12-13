@@ -36,6 +36,7 @@ static func build(parent: Node3D, track: Circuit, series: SeriesConfig) -> void:
 	_trees(root, track)
 	_stands(root, track)
 	_lights(root, track)
+	_scenery(root, track)
 
 
 static func _ribbon_node(track: Circuit, lat0: float, lat1: float, y: float, color: Color, node_name: String, vary: bool, stripe: bool = false) -> MeshInstance3D:
@@ -274,6 +275,91 @@ static func _stands(root: Node3D, track: Circuit) -> void:
 		root.add_child(stand)
 		for step in 4:
 			_local_box(stand, Vector3(8.0, 1.1, 2.4), Vector3(0, 0.55 + float(step) * 1.05, -1.2 - float(step) * 2.1), colors[i].lightened(float(step) * 0.04))
+
+
+static func _scenery(root: Node3D, track: Circuit) -> void:
+	var pit_side := signf(track.pit_lateral)
+	if pit_side == 0.0:
+		pit_side = 1.0
+	var gantry_pose: Dictionary = track.point_at(track.pit_entry_s + 20.0, pit_side * (track.half_width + 2.0))
+	var gantry_fwd := Vector3(float(gantry_pose.tx), 0.0, float(gantry_pose.tz))
+	var gantry := Node3D.new()
+	gantry.name = "PitGantry"
+	gantry.global_transform = Transform3D(Basis.looking_at(gantry_fwd, Vector3.UP), Vector3(float(gantry_pose.x), 0.0, float(gantry_pose.z)))
+	root.add_child(gantry)
+	_local_box(gantry, Vector3(0.35, 6.5, 0.35), Vector3(-6.5, 3.2, 0), Color(0.75, 0.76, 0.78))
+	_local_box(gantry, Vector3(0.35, 6.5, 0.35), Vector3(6.5, 3.2, 0), Color(0.75, 0.76, 0.78))
+	_local_box(gantry, Vector3(14.0, 0.45, 0.8), Vector3(0, 6.4, 0), Color(0.2, 0.22, 0.26))
+	var tower_pose: Dictionary = track.point_at(track.pit_entry_s + 70.0, pit_side * (track.wall_lat + 10.0))
+	var tower := Node3D.new()
+	tower.name = "RaceControl"
+	var tower_fwd := Vector3(float(tower_pose.tx), 0.0, float(tower_pose.tz))
+	tower.global_transform = Transform3D(Basis.looking_at(tower_fwd, Vector3.UP), Vector3(float(tower_pose.x), 0.0, float(tower_pose.z)))
+	root.add_child(tower)
+	_local_box(tower, Vector3(4.2, 14.0, 4.2), Vector3(0, 7.0, 0), Color(0.16, 0.18, 0.22))
+	_local_box(tower, Vector3(3.4, 1.6, 0.2), Vector3(0, 11.5, 2.05), Color(0.55, 0.75, 0.85))
+	_local_box(tower, Vector3(5.2, 0.4, 5.2), Vector3(0, 14.2, 0), Color(0.3, 0.32, 0.36))
+	var s := 180.0
+	while s < track.length - 80.0:
+		var pose: Dictionary = track.point_at(s, -track.wall_lat - 1.2)
+		var board := Node3D.new()
+		var fwd := Vector3(float(pose.tx), 0.0, float(pose.tz))
+		board.global_transform = Transform3D(Basis.looking_at(fwd, Vector3.UP), Vector3(float(pose.x), 0.0, float(pose.z)))
+		root.add_child(board)
+		_local_box(board, Vector3(0.12, 1.3, 0.9), Vector3(0, 0.9, 0), Color(0.9, 0.9, 0.92))
+		if int(s / 40.0) % 3 == 0:
+			var bollard := MeshInstance3D.new()
+			var cyl := CylinderMesh.new()
+			cyl.top_radius = 0.12
+			cyl.bottom_radius = 0.12
+			cyl.height = 0.7
+			bollard.mesh = cyl
+			bollard.position = Vector3(0.8, 0.35, 0)
+			var stripe := int(s / 40.0) % 2
+			bollard.material_override = _mat(Color(0.85, 0.1, 0.08) if stripe == 0 else Color(0.95, 0.95, 0.95), 0.5)
+			board.add_child(bollard)
+		if int(s / 220.0) % 4 == 0:
+			var pole := Node3D.new()
+			var flood_pose: Dictionary = track.point_at(s, -(track.wall_lat + 6.0))
+			var ff := Vector3(float(flood_pose.tx), 0.0, float(flood_pose.tz))
+			pole.global_transform = Transform3D(Basis.looking_at(ff, Vector3.UP), Vector3(float(flood_pose.x), 0.0, float(flood_pose.z)))
+			root.add_child(pole)
+			_local_box(pole, Vector3(0.28, 16.0, 0.28), Vector3(0, 8.0, 0), Color(0.7, 0.72, 0.75))
+			_local_box(pole, Vector3(3.2, 0.25, 0.6), Vector3(0, 16.0, 0), Color(0.25, 0.26, 0.3))
+			var lamp := MeshInstance3D.new()
+			lamp.name = "FloodLamp"
+			var bulb := BoxMesh.new()
+			bulb.size = Vector3(2.4, 0.18, 0.35)
+			lamp.mesh = bulb
+			lamp.position = Vector3(0, 16.0, 0)
+			var glow := StandardMaterial3D.new()
+			glow.emission_enabled = true
+			glow.emission = Color(1.0, 0.95, 0.8)
+			glow.emission_energy_multiplier = 0.2
+			lamp.material_override = glow
+			lamp.add_to_group("flood_lamp")
+			pole.add_child(lamp)
+			var spot := SpotLight3D.new()
+			spot.position = Vector3(0, 15.7, 0)
+			spot.rotation_degrees = Vector3(-62.0, 90.0, 0.0)
+			spot.spot_range = 48.0
+			spot.spot_angle = 38.0
+			spot.light_color = Color(1.0, 0.95, 0.82)
+			spot.light_energy = 0.0
+			spot.shadow_enabled = false
+			spot.add_to_group("flood_lamp")
+			pole.add_child(spot)
+		s += 220.0
+	for hill_s in [track.length * 0.3, track.length * 0.55, track.length * 0.8]:
+		var hill_pose: Dictionary = track.point_at(hill_s, track.wall_lat + 40.0)
+		var hill := MeshInstance3D.new()
+		var sphere := SphereMesh.new()
+		sphere.radius = 18.0
+		sphere.height = 22.0
+		hill.mesh = sphere
+		hill.position = Vector3(float(hill_pose.x), -6.0, float(hill_pose.z))
+		hill.material_override = _mat(Color(0.18, 0.32, 0.16), 0.9)
+		root.add_child(hill)
 
 
 static func _lights(root: Node3D, track: Circuit) -> void:
